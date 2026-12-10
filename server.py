@@ -358,8 +358,13 @@ async def fea_run_apdl(
 )
 async def fea_cantilever_static(
     length: Annotated[float, Field(description="Beam length in mm.")] = 1000.0,
-    width: Annotated[float, Field(description="Section width in mm.")] = 100.0,
-    height: Annotated[float, Field(description="Section height in mm.")] = 100.0,
+    section_type: Annotated[
+        Literal["rect", "circle"],
+        Field(description="Section type: rect (width x height) or circle (diameter)."),
+    ] = "rect",
+    width: Annotated[float, Field(description="Section width in mm (rect only).")] = 100.0,
+    height: Annotated[float, Field(description="Section height in mm (rect only).")] = 100.0,
+    diameter: Annotated[float, Field(description="Section diameter in mm (circle only).")] = 50.0,
     youngs_modulus: Annotated[float, Field(description="Young's modulus in MPa (N/mm^2).")] = 200000.0,
     force_y: Annotated[float, Field(description="Tip force in Y direction in N (negative = downward).")] = -1000.0,
     mesh_divisions: Annotated[int, Field(description="Number of beam elements along the length.")] = 10,
@@ -367,15 +372,34 @@ async def fea_cantilever_static(
     timeout: Annotated[float, Field(description="Timeout in seconds. Defaults to 600.")] = 600.0,
 ) -> str:
     jobname = _check_jobname(jobname)
-    if length <= 0 or width <= 0 or height <= 0 or youngs_modulus <= 0 or mesh_divisions < 1:
-        raise ValueError("length, width, height, youngs_modulus must be positive and mesh_divisions >= 1")
+    if length <= 0 or youngs_modulus <= 0 or mesh_divisions < 1:
+        raise ValueError("length and youngs_modulus must be positive, mesh_divisions >= 1")
+
+    import math
+
+    if section_type == "rect":
+        if width <= 0 or height <= 0:
+            raise ValueError("width and height must be positive for a rectangular section")
+        section_cmd = "SECTYPE,1,BEAM,RECT\nSECDATA," + f"{width},{height}"
+        inertia = width * height ** 3 / 12.0
+        c_max = height / 2.0
+        inertia_label = "b*h^3/12"
+    elif section_type == "circle":
+        if diameter <= 0:
+            raise ValueError("diameter must be positive for a circular section")
+        radius = diameter / 2.0
+        section_cmd = "SECTYPE,1,BEAM,CSOLID\nSECDATA," + f"{radius:.10g}"
+        inertia = math.pi * diameter ** 4 / 64.0
+        c_max = radius
+        inertia_label = "pi*d^4/64"
+    else:
+        raise ValueError("section_type must be 'rect' or 'circle'")
 
     tip = mesh_divisions + 1
     script = f"""/PREP7
 /TITLE,Cantilever beam static analysis - MCP
 ET,1,BEAM188
-SECTYPE,1,BEAM,RECT
-SECDATA,{width},{height}
+{section_cmd}
 MP,EX,1,{youngs_modulus}
 MP,PRXY,1,0.3
 *DO,i,1,{tip}
@@ -407,15 +431,20 @@ FINISH
     report = _parse_ansys_output(out)
 
     # Analytical Euler-Bernoulli solution for a cantilever with tip load.
-    inertia = width * height ** 3 / 12.0
     delta_analytic = force_y * length ** 3 / (3.0 * youngs_modulus * inertia)
     theta_analytic = force_y * length ** 2 / (2.0 * youngs_modulus * inertia)
-    stress_analytic = abs(force_y) * length * (height / 2.0) / inertia
+    stress_analytic = abs(force_y) * length * c_max / inertia
+
+    if section_type == "rect":
+        section_desc = f"rectangular {width} x {height} mm"
+    else:
+        section_desc = f"circular d={diameter} mm (radius {diameter / 2.0} mm)"
 
     return "\n".join([
         f"Job: {jobname}",
+        f"Section: {section_desc}",
         f"Mesh: {mesh_divisions} BEAM188 elements",
-        f"Section inertia (b*h^3/12): {inertia:.6g} mm^4",
+        f"Section inertia ({inertia_label}): {inertia:.6g} mm^4",
         f"Analytical tip UY: {delta_analytic:.6g} mm, tip ROTZ: {theta_analytic:.6g} rad",
         f"Analytical max bending stress: {stress_analytic:.6g} MPa",
         f"Process return code: {returncode}",
