@@ -1,0 +1,154 @@
+# local-sysadmin MCP server (v4.0.0)
+
+本地 Windows 系统管理 + ANSYS 有限元自动化 MCP 服务（Python、stdio JSON-RPC 2.0）。
+v4.0.0 在原有环境变量 / 许可证诊断 / APDL 批处理基础上，补齐了 **Workbench 2021 R1 界面流程的全套无头自动化**、**矩形杆轴向拉伸参数化算例**、**实验报告自动生成** 与 **源文件打包**。
+
+## 目录
+
+| 文件 | 作用 |
+|---|---|
+| `server.py` | MCPServer 入口，注册全部工具 |
+| `ansys_common.py` | ANSYS 求解器路径、许可证路径、批处理 `_run_solver`、输出解析 |
+| `fea_axial.py` | `fea_axial_bar_static`（SOLID185 参数化拉伸） |
+| `fea_workbench.py` | Workbench 批处理日志 + SpaceClaim 建模脚本 + Mechanical Python 脚本 |
+| `office_report.py` | 实验 1 报告模板填充、截图插入、高亮清除 |
+| `packaging.py` | `.wbpj` + `_files` 等源文件压缩与完整性校验 |
+| `requirements.txt` | Python 依赖 |
+
+## 安装（默认清华源）
+
+**默认使用清华 PyPI 镜像 `https://pypi.tuna.tsinghua.edu.cn/simple` 安装依赖。**
+
+PowerShell 一键安装（调用 `uv`，默认索引即清华源，可通过 `-IndexUrl` 覆盖）：
+
+```powershell
+.\install.ps1 -Python "C:\Users\35234\.workbuddy\binaries\python\versions\3.13.12\python.exe"
+```
+
+等价命令：
+
+```powershell
+uv pip install --python "C:\Users\35234\.workbuddy\binaries\python\versions\3.13.12\python.exe" `
+  --index-url https://pypi.tuna.tsinghua.edu.cn/simple -r requirements.txt
+```
+
+或直接使用 pip（默认同样指向清华源）：
+
+```powershell
+& "C:\Users\35234\.workbuddy\binaries\python\versions\3.13.12\python.exe" -m pip install `
+  -i https://pypi.tuna.tsinghua.edu.cn/simple -r requirements.txt
+```
+
+> 说明：本机实测 pip 访问清华源会返回 “No matching distribution found”，改用 `uv pip install --index-url https://pypi.tuna.tsinghua.edu.cn/simple` 可正常安装；`install.ps1` 已优先调用 `uv`，失败时回退 pip。
+
+### 注册到 WorkBuddy
+
+`C:\Users\35234\.workbuddy\mcp.json`：
+
+```json
+{
+  "mcpServers": {
+    "local-sysadmin": {
+      "type": "stdio",
+      "command": "C:\\Users\\35234\\.workbuddy\\binaries\\python\\versions\\3.13.12\\python.exe",
+      "args": ["D:\\OpenClaw\\2026-12-10-22-40-10\\mcp-servers\\local-sysadmin\\server.py"],
+      "env": { "PYTHONUTF8": "1" },
+      "timeout": 60000
+    }
+  }
+}
+```
+
+## 环境要求
+
+- Windows + ANSYS 2021 R1，默认安装路径 `D:\Program Files\ANSYS Inc\v211`。
+- Workbench 批处理：`Framework\bin\Win64\RunWB2.exe -B -R <journal.wbjn>`，许可证由 `ANSYSLMD_LICENSE_FILE` 注入（默认读取共享目录 `ansyslmd.lic`）。
+- 中文版 ANSYS 的默认材料在工程数据中名为「结构钢」（对应英文 Structural Steel，E=200000 MPa、ν=0.30）；Workbench 工作流直接使用该默认材料，不新建材料。
+
+## 工具一览（17 个）
+
+### 基础 / 许可证（5）
+
+| 工具 | 说明 |
+|---|---|
+| `set_env_var` / `get_env_var` | 读写 User / Machine / Process 级环境变量 |
+| `check_tcp_port` | 检测 host:port 连通性 |
+| `parse_ansys_license_log` | 汇总最新 `ansyscl*.log` 的签出 feature |
+| `verify_license_file` | 检查 `.lic` 是否包含指定 feature |
+
+### APDL 有限元（6）
+
+| 工具 | 说明 |
+|---|---|
+| `get_fea_environment` | 报告求解器 / 许可证 / 工作目录配置 |
+| `fea_run_apdl` | 写入任意 APDL 脚本并批处理求解，解析 `.out` |
+| `fea_cantilever_static` | 悬臂梁参数化（BEAM188，矩形 / 圆形截面） |
+| **`fea_axial_bar_static`** | **矩形杆轴向拉伸参数化（SOLID185，左端固定 + 右端均匀拉应力），返回最大轴向位移、中部节点应力 / 弹性应变与理论误差** |
+| `fea_read_results` | 解析已有作业的 `.out` |
+| `fea_list_jobs` | 列出 FEA 工作目录的 `.inp/.out/.rst` |
+
+### Workbench 2021 R1 无头自动化（3）
+
+| 工具 | 说明 |
+|---|---|
+| **`wb_check_environment`** | 检查 RunWB2、许可证、工作目录与 python-docx / lxml / Pillow 依赖 |
+| **`wb_run_axial_bar_experiment`** | **全流程一键执行实验 1**（见下） |
+| **`wb_run_journal`** | 批处理执行任意 Workbench 日志脚本，可打开已有 `.wbpj` |
+
+`wb_run_axial_bar_experiment` 一次调用完成：
+
+1. **SpaceClaim 几何（在 Workbench 几何容器内执行 Python 脚本）**：`BlockBody.Create` 生成 `L×b×h` 长方体（沿 X），建立命名选择 `FixedFace`（X=0）、`LoadFace`（X=L）、`BarBody` 并保存到项目。
+2. **Mechanical 前处理（Mechanical Python 脚本）**：全局网格尺寸 `mesh_size`（默认 5 mm）、`Fixed Support` 绑定 `FixedFace`、`Force` 绑定 `LoadFace` 且 `DefineBy=Components`、`XComponent = F`。
+3. **结果项**：定向变形（X 轴）、总变形、法向应力（X 轴）、法向弹性应变（X 轴）。
+4. **求解与读数**：`Solution.Solve(True)`；读取结果对象 Minimum / Maximum / Average；通过结果 `PlotData` 筛选 X 位于杆件中点 ±1% 跨长的节点，取平均作为**中部探针值**（与 GUI 探针一致：σ≈6.6667 MPa、ε≈3.3333×10⁻⁵）。
+5. **云图导出**：`ExtAPI.Graphics.ExportImage` 白底高分辨率 PNG：`fig_geom.png`、`fig_dir.png`、`fig_total.png`、`fig_stress.png`、`fig_strain.png`，输出到 `<workdir>/<project_name>/out/`。
+6. **返回值**：项目路径、耗时、网格节点/单元数、各项结果（SI 与 mm/MPa 换算）、理论值、相对误差、图片路径。
+
+输出目录结构：
+
+```
+<workdir>/<project_name>/
+  <project_name>.wbpj
+  <project_name>_files/
+  geometry.py mechanical.py <project_name>.wbjn
+  out/mech_result.txt fig_*.png
+```
+
+### 报告与交付物（3）
+
+| 工具 | 说明 |
+|---|---|
+| **`report_build_exp1`** | 复制实验报告模板 → 填姓名/学号/班级、参数表、理论计算（含代入推导行）、结果空位、结果对比表（理论值 / ANSYS 值 / 相对误差）→ 按占位符顺序插入 5 张截图（geom / dir / stress / strain / total）→ 保存并复查未填占位符 |
+| **`report_remove_highlight`** | 清除 `.docx` 黄色高亮底纹；`only_text="高242"` 时仅清除含该文字的段落（保留其余高亮），默认原地修改 |
+| **`package_fea_deliverables`** | 将 `.wbpj`、`*_files/`、几何 `.scdoc`、结果图片等打包为 `.zip`，自动跳过旧 zip/lock/tmp 并做 `testzip` 完整性校验 |
+
+## 与“实验 1 全部要求”的对应
+
+| 实验要求 | 对应工具 / 实现 |
+|---|---|
+| Workbench 项目、SpaceClaim 长方体建模、`.scdoc` 关联 | `wb_run_axial_bar_experiment`（Workbench 批处理内 SpaceClaim 容器 `BlockBody.Create`） |
+| 结构钢 E=200000 MPa、ν=0.30 | 工程数据默认 Structural Steel（脚本校验入参 E/ν，其他值拒绝） |
+| 网格尺寸 5 mm | `mesh_size` → `Mesh.ElementSize`，实测 849 节点 / 120 单元，与 GUI 一致 |
+| 左端固定、右端 800 N 拉力 | `FixedFace` / `LoadFace` 命名选择 + `AddFixedSupport` / `AddForce` 分量 |
+| 定向变形 / 总变形 / 法向应力 / 法向弹性应变 | 四个 `Add*` 结果对象 + 云图导出 |
+| 探针读取杆件中部值 | `PlotData` 中点截面节点平均（29 个节点） |
+| 参数化矩形杆拉伸算例 | `fea_axial_bar_static`（APDL SOLID185） |
+| 报告生成、插图、误差表 | `report_build_exp1` |
+| 源文件压缩包 | `package_fea_deliverables` |
+
+## 实测结果（2026-12-16，L=100 b=15 h=8 F=800，E=200000，ν=0.3）
+
+- 网格：849 节点 / 120 单元。
+- 定向变形最大值：3.320227e-06 m（0.0033202 mm），理论 0.0033333 mm，误差 0.39%。
+- 总变形最大值：3.321315e-06 m（0.0033213 mm）。
+- 中部探针：法向应力 6666666.1 Pa（6.6667 MPa，误差 0.00%）；法向弹性应变 3.3333×10⁻⁵（误差 0.00%）。
+- 对比：GUI 手工流程结果完全一致。
+
+## 已知限制
+
+- 仅支持 Windows + ANSYS 2021 R1 的固定安装路径；如路径不同请改 `ansys_common.py`。
+- Workbench 版本/界面语言影响：脚本基于 21.1 的 Mechanical Python API；默认材料名称随语言本地化，但脚本不依赖材料名字符串。
+- 不直接解析二进制 `.rst`；结果通过 Mechanical 求解器 API 与 APDL 输出读取（等价且更可靠）。
+- 云图为默认等轴测视图、白底、1200×720 像素，未添加自定义注释；极值标签可能与图例文字重叠。
+- `wb_run_axial_bar_experiment` 仅针对矩形杆轴向拉伸，其他载荷/约束请用 `wb_run_journal` 自定义日志脚本。
+- 报告生成依赖模板占位文本（`______`、`【此处插入完整云图】` 等），仅适配本实验模板。

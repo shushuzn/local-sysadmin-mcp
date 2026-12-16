@@ -33,10 +33,11 @@ server = MCPServer(
     name=SERVER_NAME,
     title="Local Sysadmin",
     description=(
-        "Manage Windows environment variables, inspect ANSYS licensing, "
-        "and run ANSYS APDL finite-element analyses."
+        "Manage Windows environment variables, inspect ANSYS licensing, run ANSYS APDL "
+        "finite-element analyses, automate ANSYS Workbench 2021 R1 axial-tension "
+        "experiments, build Word reports and package deliverables."
     ),
-    version="3.0.0",
+    version="4.0.0",
 )
 
 Scope = Annotated[
@@ -473,6 +474,76 @@ def fea_list_jobs() -> str:
             stat = os.stat(path)
             entries.append(f"{os.path.basename(path):32s} {stat.st_size:>10d} bytes")
     return "\n".join([f"FEA workdir: {FEA_WORKDIR}", *entries]) if entries else "No FEA files found."
+
+
+# ---------------------------------------------------------------------------
+# v4.0.0 additions: axial bar, Workbench automation, report generation, packaging
+# ---------------------------------------------------------------------------
+
+from ansys_common import FEA_WORKDIR as _FEA_WORKDIR  # noqa: E402
+from fea_axial import fea_axial_bar_static as _fea_axial_bar_static  # noqa: E402
+from fea_workbench import (  # noqa: E402
+    wb_check_environment as _wb_check_environment,
+    wb_run_axial_bar_experiment as _wb_run_axial_bar_experiment,
+    wb_run_journal as _wb_run_journal,
+)
+from office_report import (  # noqa: E402
+    report_build_exp1 as _report_build_exp1,
+    report_remove_highlight as _report_remove_highlight,
+)
+from packaging import package_fea_deliverables as _package_fea_deliverables  # noqa: E402
+
+server.tool(
+    description=(
+        "Run a parameterised ANSYS APDL (SOLID185) axial tension analysis of a rectangular bar "
+        "with fixed left end and uniform tensile traction on the right end. Returns maximum axial "
+        "displacement, mid-span stress/strain and theoretical comparison."
+    )
+)(_fea_axial_bar_static)
+
+server.tool(
+    description=(
+        "Check the ANSYS Workbench 2021 R1 batch automation environment: RunWB2 path, license file, "
+        "FEA work directory and Python dependencies (python-docx, lxml, Pillow)."
+    )
+)(_wb_check_environment)
+
+server.tool(
+    description=(
+        "Run the complete ANSYS Workbench 2021 R1 axial-tension workflow in batch mode: SpaceClaim "
+        "block geometry with named selections, static structural mesh sizing, fixed support, axial "
+        "force, directional deformation, total deformation, normal stress, normal elastic strain, "
+        "solve, mid-span probe values and contour PNG exports."
+    )
+)(_wb_run_axial_bar_experiment)
+
+server.tool(
+    description=(
+        "Execute an arbitrary ANSYS Workbench journal (.wbjn) script in batch mode (-B -R), "
+        "optionally opening an existing .wbpj project."
+    )
+)(_wb_run_journal)
+
+server.tool(
+    description=(
+        "Fill the Experiment 1 report template (parameters, theory derivations, FEA results, error "
+        "comparison table) and insert geometry/contour screenshots into a new Word report."
+    )
+)(_report_build_exp1)
+
+server.tool(
+    description=(
+        "Remove yellow highlight backgrounds from a .docx report. Optionally restrict removal to "
+        "paragraphs containing specific text (for example a filled class name)."
+    )
+)(_report_remove_highlight)
+
+server.tool(
+    description=(
+        "Package Workbench source files (.wbpj, *_files, geometry, results, images) into a .zip "
+        "archive and verify the archive integrity."
+    )
+)(_package_fea_deliverables)
 
 
 if __name__ == "__main__":
