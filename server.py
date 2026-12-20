@@ -37,7 +37,7 @@ server = MCPServer(
         "finite-element analyses, automate ANSYS Workbench 2021 R1 axial-tension "
         "experiments, build Word reports and package deliverables."
     ),
-    version="4.0.0",
+    version="4.1.0",
 )
 
 Scope = Annotated[
@@ -510,10 +510,12 @@ server.tool(
 
 server.tool(
     description=(
-        "Run the complete ANSYS Workbench 2021 R1 axial-tension workflow in batch mode: SpaceClaim "
-        "block geometry with named selections, static structural mesh sizing, fixed support, axial "
-        "force, directional deformation, total deformation, normal stress, normal elastic strain, "
-        "solve, mid-span probe values and contour PNG exports."
+        "Run the ANSYS Workbench 2021 R1 axial-tension workflow in batch mode with the same "
+        "model content as the manual GUI steps: SpaceClaim block geometry at a configurable "
+        "sketch origin (no named selections), face-sizing mesh control on all 6 faces, fixed "
+        "support and axial force scoped by geometry face selection, directional deformation, "
+        "total deformation, normal stress, normal elastic strain, solve and mid-span probe "
+        "values. Contour screenshots are not exported."
     )
 )(_wb_run_axial_bar_experiment)
 

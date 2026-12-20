@@ -1,7 +1,7 @@
-# local-sysadmin MCP server (v4.0.0)
+# local-sysadmin MCP server (v4.1.0)
 
 本地 Windows 系统管理 + ANSYS 有限元自动化 MCP 服务（Python、stdio JSON-RPC 2.0）。
-v4.0.0 在原有环境变量 / 许可证诊断 / APDL 批处理基础上，补齐了 **Workbench 2021 R1 界面流程的全套无头自动化**、**矩形杆轴向拉伸参数化算例**、**实验报告自动生成** 与 **源文件打包**。
+v4.0.0 在原有环境变量 / 许可证诊断 / APDL 批处理基础上，补齐了 **Workbench 2021 R1 界面流程的全套无头自动化**、**矩形杆轴向拉伸参数化算例**、**实验报告自动生成** 与 **源文件打包**；v4.1.0 将 `wb_run_axial_bar_experiment` 调整为与手工 GUI 同构的建模方式（实体位于草图原点、不建命名选择、六面 Sizing 网格控制、按几何面拾取约束与载荷），并不再导出云图截图。
 
 ## 目录
 
@@ -97,12 +97,11 @@ uv pip install --python "C:\Users\35234\.workbuddy\binaries\python\versions\3.13
 
 `wb_run_axial_bar_experiment` 一次调用完成：
 
-1. **SpaceClaim 几何（在 Workbench 几何容器内执行 Python 脚本）**：`BlockBody.Create` 生成 `L×b×h` 长方体（沿 X），建立命名选择 `FixedFace`（X=0）、`LoadFace`（X=L）、`BarBody` 并保存到项目。
-2. **Mechanical 前处理（Mechanical Python 脚本）**：全局网格尺寸 `mesh_size`（默认 5 mm）、`Fixed Support` 绑定 `FixedFace`、`Force` 绑定 `LoadFace` 且 `DefineBy=Components`、`XComponent = F`。
+1. **SpaceClaim 几何（在 Workbench 几何容器内执行 Python 脚本）**：`BlockBody.Create` 生成 `L×b×h` 长方体（沿 X），起始角点由 `origin_x / origin_y / origin_z` 指定（默认 2, 0, 2 mm，与手工草图一致）；保留默认实体名，不创建命名选择。
+2. **Mechanical 前处理（Mechanical Python 脚本）**：对全部 6 个面插入 `Sizing` 网格控制（`ElementSize = mesh_size`，默认 5 mm）；`Fixed Support` 以几何面选择绑定 X 最小端面；`Force` 以几何面选择绑定 X 最大端面，`DefineBy = Components`，`XComponent = F`。
 3. **结果项**：定向变形（X 轴）、总变形、法向应力（X 轴）、法向弹性应变（X 轴）。
-4. **求解与读数**：`Solution.Solve(True)`；读取结果对象 Minimum / Maximum / Average；通过结果 `PlotData` 筛选 X 位于杆件中点 ±1% 跨长的节点，取平均作为**中部探针值**（与 GUI 探针一致：σ≈6.6667 MPa、ε≈3.3333×10⁻⁵）。
-5. **云图导出**：`ExtAPI.Graphics.ExportImage` 白底高分辨率 PNG：`fig_geom.png`、`fig_dir.png`、`fig_total.png`、`fig_stress.png`、`fig_strain.png`，输出到 `<workdir>/<project_name>/out/`。
-6. **返回值**：项目路径、耗时、网格节点/单元数、各项结果（SI 与 mm/MPa 换算）、理论值、相对误差、图片路径。
+4. **求解与读数**：`Solution.Solve(True)`；读取结果对象 Minimum / Maximum / Average；通过结果 `PlotData` 筛选 X 位于杆件中点 ±1% 跨长的节点，取平均作为**中部探针值**（与 GUI 探针一致）。
+5. **返回值**：项目路径、耗时、面 ID 与所选的固定 / 加载面、Sizing 控件信息、网格节点 / 单元数、各项结果（SI 与 mm/MPa 换算）、理论值、相对误差。不导出云图截图，报告所需图片需另行截取。
 
 输出目录结构：
 
@@ -111,7 +110,7 @@ uv pip install --python "C:\Users\35234\.workbuddy\binaries\python\versions\3.13
   <project_name>.wbpj
   <project_name>_files/
   geometry.py mechanical.py <project_name>.wbjn
-  out/mech_result.txt fig_*.png
+  out/mech_result.txt
 ```
 
 ### 报告与交付物（3）
@@ -128,15 +127,15 @@ uv pip install --python "C:\Users\35234\.workbuddy\binaries\python\versions\3.13
 |---|---|
 | Workbench 项目、SpaceClaim 长方体建模、`.scdoc` 关联 | `wb_run_axial_bar_experiment`（Workbench 批处理内 SpaceClaim 容器 `BlockBody.Create`） |
 | 结构钢 E=200000 MPa、ν=0.30 | 工程数据默认 Structural Steel（脚本校验入参 E/ν，其他值拒绝） |
-| 网格尺寸 5 mm | `mesh_size` → `Mesh.ElementSize`，实测 849 节点 / 120 单元，与 GUI 一致 |
-| 左端固定、右端 800 N 拉力 | `FixedFace` / `LoadFace` 命名选择 + `AddFixedSupport` / `AddForce` 分量 |
-| 定向变形 / 总变形 / 法向应力 / 法向弹性应变 | 四个 `Add*` 结果对象 + 云图导出 |
+| 网格尺寸 5 mm | `mesh_size` → `Mesh.AddSizing()` 作用于全部 6 个面，实测 1013 节点 / 144 单元（120×12×6） |
+| 左端固定、右端 800 N 拉力 | 几何面选择（X 最小 / X 最大端面）+ `AddFixedSupport` / `AddForce` 分量 |
+| 定向变形 / 总变形 / 法向应力 / 法向弹性应变 | 四个 `Add*` 结果对象，求极值 / 平均值 / 中部探针值 |
 | 探针读取杆件中部值 | `PlotData` 中点截面节点平均（29 个节点） |
 | 参数化矩形杆拉伸算例 | `fea_axial_bar_static`（APDL SOLID185） |
 | 报告生成、插图、误差表 | `report_build_exp1` |
 | 源文件压缩包 | `package_fea_deliverables` |
 
-## 实测结果（2026-12-16，L=100 b=15 h=8 F=800，E=200000，ν=0.3）
+## 实测结果（2026-12-16，v4.0.0 全局网格路径，L=100 b=15 h=8 F=800，E=200000，ν=0.3）
 
 - 网格：849 节点 / 120 单元。
 - 定向变形最大值：3.320227e-06 m（0.0033202 mm），理论 0.0033333 mm，误差 0.39%。
@@ -144,11 +143,25 @@ uv pip install --python "C:\Users\35234\.workbuddy\binaries\python\versions\3.13
 - 中部探针：法向应力 6666666.1 Pa（6.6667 MPa，误差 0.00%）；法向弹性应变 3.3333×10⁻⁵（误差 0.00%）。
 - 对比：GUI 手工流程结果完全一致。
 
+## 实测结果（2026-12-20，v4.1.0 面 Sizing 路径，L=120 b=12 h=6 F=800，E=200000，ν=0.3）
+
+- 几何：实体位于 (2, 0, 2) 至 (122, 12, 8) mm，默认实体名；面 ID 5–10，固定面 6，加载面 8。
+- 网格：`面尺寸调整` 作用于全部 6 个面，5 mm，1013 节点 / 144 单元；批量耗时 261.9 s。
+- 定向变形最大值：6.649528e-06 m（0.0066495 mm），理论 0.0066667 mm，误差 0.26%。
+- 总变形最大值：6.650468e-06 m（0.0066505 mm）。
+- 中部探针：法向应力 11.1111 MPa（29 节点，误差 0.00%）；法向弹性应变 5.5556×10⁻⁵（误差 0.00%）；结果范围 9.0384–14.0869 MPa。
+- 对比：与实验 1 报告的 800 N 手工 GUI 结果完全一致。
+
 ## 已知限制
 
 - 仅支持 Windows + ANSYS 2021 R1 的固定安装路径；如路径不同请改 `ansys_common.py`。
 - Workbench 版本/界面语言影响：脚本基于 21.1 的 Mechanical Python API；默认材料名称随语言本地化，但脚本不依赖材料名字符串。
 - 不直接解析二进制 `.rst`；结果通过 Mechanical 求解器 API 与 APDL 输出读取（等价且更可靠）。
-- 云图为默认等轴测视图、白底、1200×720 像素，未添加自定义注释；极值标签可能与图例文字重叠。
+- `wb_run_axial_bar_experiment` 不导出云图 / 模型截图，报告所需图片需另行截取。
 - `wb_run_axial_bar_experiment` 仅针对矩形杆轴向拉伸，其他载荷/约束请用 `wb_run_journal` 自定义日志脚本。
 - 报告生成依赖模板占位文本（`______`、`【此处插入完整云图】` 等），仅适配本实验模板。
+
+## 版本记录
+
+- **v4.1.0**（2026-12-20）：`wb_run_axial_bar_experiment` 改为与手工 GUI 同构的实现（草图起点 `origin_x/y/z`、默认实体名、无命名选择、六面 Sizing、几何面拾取约束与载荷），移除云图导出；仅保留面选择与载荷相关日志字段。
+- **v4.0.0**（2026-12-16）：新增 Workbench 批处理自动化、`fea_axial_bar_static`、报告生成 / 去高亮、源文件打包，工具总数 10 → 17。

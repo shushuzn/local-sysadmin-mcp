@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""ANSYS Workbench 2021 R1 headless automation for the axial-tension experiment.
+"""ANSYS Workbench 2021 R1 batch automation for the axial-tension experiment.
 
-The workflow is executed by Workbench in batch mode (-B -R journal):
-  1. SpaceClaim geometry container creates a rectangular block with two named
-     groups (FixedFace at X = 0 and LoadFace at X = L).
-  2. Mechanical Python scripting generates the mesh, applies the fixed support
-     and the axial force, inserts the four result objects, solves, extracts
-     probe values at mid-span and exports white-background contour images.
+The workflow is executed by Workbench in batch mode (-B -R journal) and
+reproduces the manual GUI production step by step:
+  1. SpaceClaim container creates the block at the same location as the
+     manual sketch (default body name, no named selections).
+  2. Mechanical Python scripting inserts the same mesh control the GUI uses
+     (Mesh -> Insert -> Sizing on all 6 faces, element size 5 mm), scopes the
+     Fixed Support and the Force directly on faces via Geometry Selection
+     (no Named Selections), adds the four result objects and solves.
+  3. Mid-span probe values are read from the result PlotData.
+
+Screenshots/report figures are intentionally not exported here.
 """
 
 from __future__ import annotations
@@ -53,11 +58,39 @@ try:
     solution = analysis.Solution
     bodies = model.Geometry.GetChildren(DataModelObjectCategory.Body, True)
     log("BODY_COUNT", bodies.Count)
-    log("MATERIAL", "default Engineering Data material (Structural Steel)")
+    body = bodies[0]
+    log("BODY_NAME", body.Name)
 
-    # Mesh with global element size
+    # All faces of the bar: geometry selection only, exactly as picked in the GUI
+    gb = body.GetGeoBody()
+    faces = list(gb.Faces)
+    face_ids = [int(f.Id) for f in faces]
+    rows = []
+    for f in faces:
+        c = f.Centroid
+        rows.append((int(f.Id), float(c[0]), float(c[1]), float(c[2])))
+    left_face = min(rows, key=lambda t: t[1])
+    right_face = max(rows, key=lambda t: t[1])
+    log("FACES", ",".join(str(i) for i in face_ids))
+    log("LEFT_FACE", left_face[0])
+    log("RIGHT_FACE", right_face[0])
+
+    sm = ExtAPI.SelectionManager
+
+    # Mesh: Mesh -> Insert -> Sizing applied to all 6 faces (manual step 25-28)
     mesh = model.Mesh
-    mesh.ElementSize = Quantity(__MESH_SIZE__, "mm")
+    sizing = mesh.AddSizing()
+    sel_all = sm.CreateSelectionInfo(SelectionTypeEnum.GeometryEntities)
+    sel_all.Ids = face_ids
+    sizing.Location = sel_all
+    sizing.ElementSize = Quantity(__MESH_SIZE__, "mm")
+    try:
+        log("SIZING_NAME", sizing.Name)
+        log("SIZING_SIZE", str(sizing.ElementSize))
+        log("SIZING_BEHAVIOR", str(sizing.Behavior))
+        log("SIZING_IDS", str(list(sizing.Location.Ids)))
+    except Exception as e:
+        log("SIZING_LOG_ERR", str(e))
     mesh.GenerateMesh()
     try:
         md = analysis.MeshData
@@ -66,17 +99,32 @@ try:
     except Exception as e:
         log("MESH_STATS_ERR", str(e))
 
-    # Boundary conditions from named selections created in SpaceClaim
+    # Fixed support: face-pick the left end face (manual step 31-32)
+    sel_l = sm.CreateSelectionInfo(SelectionTypeEnum.GeometryEntities)
+    sel_l.Ids = [int(left_face[0])]
     fixed = analysis.AddFixedSupport()
-    fixed.Location = ExtAPI.DataModel.GetObjectsByName("FixedFace")[0]
+    fixed.Location = sel_l
+    log("FIXED_SUPPORT_FACE", left_face[0])
+
+    # Force: face-pick the right end face, Components, X = F (manual step 35-38)
+    sel_r = sm.CreateSelectionInfo(SelectionTypeEnum.GeometryEntities)
+    sel_r.Ids = [int(right_face[0])]
     force = analysis.AddForce()
-    force.Location = ExtAPI.DataModel.GetObjectsByName("LoadFace")[0]
+    force.Location = sel_r
     force.DefineBy = LoadDefineBy.Components
     force.XComponent.Output.SetDiscreteValue(0, Quantity(__FORCE__, "N"))
-    log("FIXED_SUPPORT", "FixedFace")
-    log("FORCE_X_N", __FORCE__)
+    try:
+        if force.XComponent.Output.DiscreteValueCount < 2:
+            force.XComponent.Output.SetDiscreteValue(1, Quantity(__FORCE__, "N"))
+    except Exception as e:
+        log("FORCE_TAB_ERR", str(e))
+    try:
+        log("FORCE_X", str(force.XComponent))
+        log("FORCE_X_ROWS", force.XComponent.Output.DiscreteValueCount)
+    except Exception as e:
+        log("FORCE_LOG_ERR", str(e))
 
-    # Result objects
+    # Result objects (manual step 40-47)
     dd = solution.AddDirectionalDeformation()
     dd.NormalOrientation = NormalOrientationType.XAxis
     td = solution.AddTotalDeformation()
@@ -137,53 +185,6 @@ try:
     except Exception as e:
         log("PROBE_ERR", str(e))
 
-    # Export images (white background, high resolution)
-    try:
-        settings = Ansys.Mechanical.Graphics.GraphicsImageExportSettings()
-        settings.Resolution = GraphicsResolutionType.HighResolution
-        settings.Width = 1200
-        settings.Height = 720
-        settings.Background = GraphicsBackgroundType.White
-        settings.CurrentGraphicsDisplay = False
-    except Exception as e:
-        log("IMG_SETTINGS_ERR", str(e))
-        settings = None
-
-    # Geometry view
-    try:
-        try:
-            Tree.Activate(model.Geometry)
-        except Exception:
-            Tree.Activate(bodies[0])
-        try:
-            ExtAPI.Graphics.Camera.SetFit()
-        except Exception:
-            pass
-        path = os.path.join(out_dir, "fig_geom.png")
-        if settings is not None:
-            ExtAPI.Graphics.ExportImage(path, GraphicsImageExportFormat.PNG, settings)
-        else:
-            ExtAPI.Graphics.ExportImage(path)
-        log("IMG_FIG_GEOM", "OK")
-    except Exception as e:
-        log("IMG_FIG_GEOM_ERR", str(e))
-
-    for name, r in [("fig_dir", dd), ("fig_total", td), ("fig_stress", ns), ("fig_strain", ne)]:
-        try:
-            r.Activate()
-            try:
-                ExtAPI.Graphics.Camera.SetFit()
-            except Exception:
-                pass
-            path = os.path.join(out_dir, name + ".png")
-            if settings is not None:
-                ExtAPI.Graphics.ExportImage(path, GraphicsImageExportFormat.PNG, settings)
-            else:
-                ExtAPI.Graphics.ExportImage(path)
-            log("IMG_" + name.upper(), "OK")
-        except Exception as e:
-            log("IMG_" + name.upper() + "_ERR", str(e))
-
     log("STATUS", "OK")
 except Exception as e:
     log("STATUS", "ERROR")
@@ -194,31 +195,19 @@ flush()
 
 GEOMETRY_SCRIPT = r'''# Python Script, API Version = V211
 ClearAll()
+x0 = MM(__ORIGIN_X__)
+y0 = MM(__ORIGIN_Y__)
+z0 = MM(__ORIGIN_Z__)
 length = MM(__L__)
 width = MM(__W__)
 height = MM(__H__)
-result = BlockBody.Create(Point.Create(MM(0), MM(0), MM(0)), Point.Create(length, width, height), ExtrudeType.ForceAdd)
-body = result.CreatedBodies[0]
-body.SetName('Bar')
-
-def group_face(axis, target, name):
-    picked = []
-    for f in body.Faces:
-        p = f.EvalMid().Point
-        val = getattr(p, axis)
-        if abs(val - target) < 1e-7:
-            picked.append(f)
-    if not picked:
-        raise Exception('No face found for ' + name)
-    Selection.Create(picked).CreateAGroup(name)
-
-group_face('X', MM(0), 'FixedFace')
-group_face('X', length, 'LoadFace')
-Selection.Create(body).CreateAGroup('BarBody')
+result = BlockBody.Create(
+    Point.Create(x0, y0, z0),
+    Point.Create(x0 + length, y0 + width, z0 + height),
+    ExtrudeType.ForceAdd)
 '''
 
 JOURNAL_TEMPLATE = r'''SetScriptVersion(Version="21.1")
-Reset()
 template1 = GetTemplate(TemplateName="Static Structural", Solver="ANSYS")
 system1 = template1.CreateSystem()
 geometry1 = system1.GetContainer(ComponentName="Geometry")
@@ -289,17 +278,27 @@ async def wb_run_axial_bar_experiment(
     width: Annotated[float, Field(description="Cross-section width in mm (Y direction).")] = 15.0,
     height: Annotated[float, Field(description="Cross-section thickness in mm (Z direction).")] = 8.0,
     force: Annotated[float, Field(description="Axial tensile force in N along +X.")] = 800.0,
-    mesh_size: Annotated[float, Field(description="Global element size in mm.")] = 5.0,
+    mesh_size: Annotated[float, Field(description="Face sizing element size in mm.")] = 5.0,
+    origin_x: Annotated[float, Field(description="Block start X in mm (manual sketch origin: 2 mm).")] = 2.0,
+    origin_y: Annotated[float, Field(description="Block start Y in mm (manual sketch origin: 0 mm).")] = 0.0,
+    origin_z: Annotated[float, Field(description="Block start Z in mm (manual sketch origin: 2 mm).")] = 2.0,
     youngs_modulus: Annotated[float, Field(description="Young's modulus in MPa (Structural Steel default 200000).")] = 200000.0,
     poisson: Annotated[float, Field(description="Poisson's ratio (Structural Steel default 0.30).")] = 0.3,
     timeout: Annotated[float, Field(description="Workbench batch timeout in seconds.")] = 900.0,
 ) -> str:
-    """Run the complete ANSYS Workbench 2021 R1 axial-tension workflow in batch mode.
+    """Run the ANSYS Workbench 2021 R1 axial-tension production workflow (no screenshots).
 
-    Steps: SpaceClaim block geometry with named selections, Static Structural
-    system, mesh sizing, fixed support, axial force, directional deformation,
-    total deformation, normal stress, normal elastic strain, solve, mid-span
-    probe values and contour PNG exports. Returns values and image paths.
+    Reproduces the manual GUI steps with the same model content:
+      - SpaceClaim block L x width x height at (origin_x, origin_y, origin_z)
+        with the default body name and no named selections;
+      - Mechanical mesh sizing control on all 6 faces (element size mesh_size);
+      - Fixed Support scoped by geometry selection to the X-min end face;
+      - Force scoped by geometry selection to the X-max face, DefineBy
+        Components, X component = force;
+      - Directional Deformation (X), Total Deformation, Normal Stress (X),
+        Normal Elastic Strain (X), solve, and mid-span probe values.
+    Returns the mesh counts, result extrema/averages, probe values, theory
+    comparison and the saved project path.
     """
     project_name = check_jobname(project_name)
     if length <= 0 or width <= 0 or height <= 0 or force <= 0 or mesh_size <= 0:
@@ -327,6 +326,9 @@ async def wb_run_axial_bar_experiment(
         GEOMETRY_SCRIPT.replace("__L__", f"{length:.10g}")
         .replace("__W__", f"{width:.10g}")
         .replace("__H__", f"{height:.10g}")
+        .replace("__ORIGIN_X__", f"{origin_x:.10g}")
+        .replace("__ORIGIN_Y__", f"{origin_y:.10g}")
+        .replace("__ORIGIN_Z__", f"{origin_z:.10g}")
     )
     with open(geom_py, "w", encoding="utf-8", newline="\n") as handle:
         handle.write(geom)
@@ -393,6 +395,15 @@ async def wb_run_axial_bar_experiment(
     probe_sx_pa = _first_number(raw.get("PROBE_SX_AVG"))
     probe_ex = _first_number(raw.get("PROBE_EX_AVG"))
     probe_nodes = _first_number(raw.get("PROBE_SX_COUNT"))
+    body_name = raw.get("BODY_NAME")
+    sizing_name = raw.get("SIZING_NAME")
+    sizing_size = raw.get("SIZING_SIZE")
+    sizing_ids = raw.get("SIZING_IDS")
+    force_x_text = raw.get("FORCE_X")
+    force_x_rows = _first_number(raw.get("FORCE_X_ROWS"))
+    faces_text = raw.get("FACES")
+    left_face = raw.get("LEFT_FACE")
+    right_face = raw.get("RIGHT_FACE")
 
     area = width * height
     sigma_th = force / area
@@ -404,17 +415,6 @@ async def wb_run_axial_bar_experiment(
             return None
         return abs(sim - theory) / abs(theory) * 100.0 if theory else 0.0
 
-    images = {}
-    for key, fname in [
-        ("geom", "fig_geom.png"),
-        ("dir", "fig_dir.png"),
-        ("total", "fig_total.png"),
-        ("stress", "fig_stress.png"),
-        ("strain", "fig_strain.png"),
-    ]:
-        p = os.path.join(outdir, fname)
-        images[key] = p if os.path.isfile(p) and os.path.getsize(p) > 0 else None
-
     dir_max_mm = dir_max_m * 1000.0 if dir_max_m is not None else None
     tot_max_mm = tot_max_m * 1000.0 if tot_max_m is not None else None
     probe_sx_mpa = probe_sx_pa / 1e6 if probe_sx_pa is not None else None
@@ -423,10 +423,15 @@ async def wb_run_axial_bar_experiment(
     lines = [
         f"Workbench project: {project_path}",
         f"Run time: {elapsed:.1f} s, batch return code: {proc.returncode}",
-        f"Geometry: {length:g} x {width:g} x {height:g} mm (block along X, fixed face X=0)",
+        f"Geometry: block {length:g} x {width:g} x {height:g} mm from ({origin_x:g}, {origin_y:g}, {origin_z:g}) "
+        f"to ({origin_x + length:g}, {origin_y + width:g}, {origin_z + height:g}) mm "
+        f"(manual sketch position, default body name: {body_name})",
         f"Material: Engineering Data default Structural Steel (E={youngs_modulus:g} MPa, nu={poisson:.2f})",
-        f"Mesh: {mesh_size:g} mm global element size, nodes={nodes}, elements={elements}",
-        f"Boundary conditions: FixedSupport(FixedFace), Force X={force:g} N (LoadFace)",
+        f"Faces: {faces_text} (Fixed Support face={left_face}, Force face={right_face})",
+        f"Mesh: sizing control '{sizing_name}' on faces {sizing_ids}, ElementSize={sizing_size}; "
+        f"nodes={nodes}, elements={elements}",
+        f"Boundary conditions: FixedSupport(Geometry face {left_face}), "
+        f"Force X={force:g} N on face {right_face} (DefineBy Components, XComponent={force_x_text}, rows={int(force_x_rows) if force_x_rows else 'n/a'})",
         "Results (time = 1):",
         f"  directional deformation X: max = {dir_max_m:.6e} m = {dir_max_mm:.7f} mm" if dir_max_m is not None else "  directional deformation X: n/a",
         f"  total deformation: max = {tot_max_m:.6e} m = {tot_max_mm:.7f} mm" if tot_max_m is not None else "  total deformation: n/a",
@@ -445,10 +450,7 @@ async def wb_run_axial_bar_experiment(
         f"  stress error = {rel(probe_sx_mpa, sigma_th):.2f}%" if probe_sx_mpa is not None else "  stress error = n/a",
         f"  strain error = {rel(probe_ex, eps_th):.2f}%" if probe_ex is not None else "  strain error = n/a",
         f"  max deformation error = {rel(dir_max_mm, dL_th):.2f}%" if dir_max_mm is not None else "  max deformation error = n/a",
-        "Contour / geometry images:",
     ]
-    for key, p in images.items():
-        lines.append(f"  {key}: {p if p else 'NOT EXPORTED'}")
     if err_text:
         lines.append(f"Workbench stderr: {err_text[-500:]}")
     return "\n".join(lines)
