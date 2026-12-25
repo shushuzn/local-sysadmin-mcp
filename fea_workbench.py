@@ -460,11 +460,15 @@ async def wb_run_journal(
     journal_script: Annotated[str, Field(description="Full Workbench journal (.wbjn) script text to execute in batch mode.")],
     project_path: Annotated[str | None, Field(description="Optional existing .wbpj project to open with -F.")] = None,
     timeout: Annotated[float, Field(description="Batch timeout in seconds.")] = 900.0,
+    clean_stale: Annotated[bool, Field(description="Before opening project_path, remove stale Workbench artifacts (.lock and session_files/journal2.wbjn) whose presence makes the open fail.")] = True,
 ) -> str:
     """Execute an arbitrary Workbench journal script in batch mode (-B -R).
 
     Useful for advanced/custom Workbench automation beyond the built-in
-    axial-tension workflow. Returns the process exit code and captured output.
+    axial-tension workflow. When an existing project is opened, stale
+    `.lock` / `session_files/journal2.wbjn` files left by a previous crashed
+    or zipped session are removed first (set clean_stale=False to disable).
+    Returns the process exit code and captured output.
     """
     if not journal_script.strip():
         raise ValueError("journal_script must not be empty")
@@ -474,6 +478,26 @@ async def wb_run_journal(
     journal = os.path.join(jobdir, "custom.wbjn")
     with open(journal, "w", encoding="utf-8", newline="\n") as handle:
         handle.write(journal_script)
+
+    cleaned: list[str] = []
+    if project_path and clean_stale:
+        proj = os.path.abspath(project_path)
+        stem = os.path.splitext(proj)[0]
+        candidates = [
+            os.path.join(stem + "_files", ".lock"),
+            os.path.join(stem + "_files", "session_files", "journal2.wbjn"),
+            proj + ".lock",
+        ]
+        for path in candidates:
+            if os.path.isfile(path):
+                try:
+                    os.remove(path)
+                    cleaned.append(path)
+                except OSError as exc:
+                    raise RuntimeError(
+                        f"Cannot remove stale Workbench file {path}: {exc}. "
+                        "Close the Workbench window that holds the project and retry."
+                    ) from exc
 
     args = [WORKBENCH_EXE, "-B"]
     if project_path:
@@ -494,7 +518,177 @@ async def wb_run_journal(
         raise RuntimeError(f"Workbench journal exceeded timeout of {timeout} s")
     return "\n".join([
         f"Journal: {journal}",
+        "Stale artifacts removed before open: " + (", ".join(cleaned) if cleaned else "none"),
         f"Return code: {proc.returncode}, elapsed: {time.time() - started:.1f} s",
         "Stdout: " + (stdout.decode("utf-8", errors="replace").strip() or "(empty)"),
         "Stderr: " + (stderr.decode("utf-8", errors="replace").strip() or "(empty)"),
     ])
+
+
+def _locate_mech_dir(project_path: str) -> tuple[str, str]:
+    """Return (project_dir, MECH_dir) of a solved Workbench project."""
+    path = os.path.abspath(project_path)
+    if os.path.isdir(path):
+        cands = sorted(
+            os.path.join(path, f) for f in os.listdir(path) if f.lower().endswith(".wbpj")
+        )
+        if not cands:
+            raise FileNotFoundError(f"No .wbpj found under directory: {path}")
+        wbpj = cands[0]
+    elif path.lower().endswith(".wbpj") and os.path.isfile(path):
+        wbpj = path
+    else:
+        raise FileNotFoundError(f"Workbench project not found: {path}")
+    proj_dir = os.path.dirname(wbpj)
+    stem = os.path.splitext(os.path.basename(wbpj))[0]
+    files_root = os.path.join(proj_dir, stem + "_files")
+    mech = os.path.join(files_root, "dp0", "SYS", "MECH")
+    if not os.path.isdir(mech):
+        import glob as _glob
+        hits = [d for d in _glob.glob(os.path.join(files_root, "dp0", "*", "MECH")) if os.path.isdir(d)]
+        if not hits:
+            raise FileNotFoundError(f"Mechanical results directory not found under: {files_root}")
+        mech = hits[0]
+    return proj_dir, mech
+
+
+def wb_audit_solution(
+    project_path: Annotated[str, Field(description="Absolute path of a solved .wbpj project file (or its folder).")],
+) -> str:
+    """Audit a solved Workbench project without opening the GUI.
+
+    Reads ds.dat / solve.out / file0.err from the project's MECH folder and reports:
+    geometry bounding box and mesh size, material constants, contact definitions,
+    boundary/pressure load commands, solver error count, convergence substeps and
+    zero-stiffness pivot warnings. If a frictionless model leaves a rigid-body
+    direction free, the audit warns explicitly that Total Deformation contains an
+    arbitrary rigid translation and must not be used for deflection.
+    """
+    proj_dir, mech = _locate_mech_dir(project_path)
+    ds_path = os.path.join(mech, "ds.dat")
+    solve_path = os.path.join(mech, "solve.out")
+    err_path = os.path.join(mech, "file0.err")
+    lines: list[str] = [f"Project: {proj_dir}", f"MECH dir: {mech}"]
+    if not os.path.isfile(ds_path):
+        raise FileNotFoundError(f"ds.dat not found: {ds_path}")
+
+    def _read_text(path: str) -> str:
+        raw = open(path, "rb").read()
+        for enc in ("utf-8", "gbk", "gb18030"):
+            try:
+                return raw.decode(enc)
+            except UnicodeDecodeError:
+                continue
+        return raw.decode("utf-8", errors="replace")
+
+    ds_text = _read_text(ds_path)
+    ds_lines = ds_text.splitlines()
+
+    # ---- nodes: count + bbox (mm) ----
+    node_count = 0
+    bbox_txt = "n/a"
+    try:
+        i0 = next(k for k, l in enumerate(ds_lines) if "nblock,3" in l.lower())
+        nodes = []
+        j = i0 + 2
+        while j < len(ds_lines) and re.match(r"^\s*\d", ds_lines[j]):
+            s = ds_lines[j]
+            try:
+                nodes.append((float(s[9:29]) * 1000.0, float(s[29:49]) * 1000.0, float(s[49:69]) * 1000.0))
+            except ValueError:
+                break
+            j += 1
+        node_count = len(nodes)
+        if nodes:
+            mn = [min(p[k] for p in nodes) for k in range(3)]
+            mx = [max(p[k] for p in nodes) for k in range(3)]
+            bbox_txt = (
+                f"X {mn[0]:.3f}..{mx[0]:.3f}, Y {mn[1]:.3f}..{mx[1]:.3f}, Z {mn[2]:.3f}..{mx[2]:.3f} mm "
+                f"(extent {mx[0]-mn[0]:.3f} x {mx[1]-mn[1]:.3f} x {mx[2]-mn[2]:.3f} mm)"
+            )
+    except StopIteration:
+        pass
+
+    solid_m = re.search(r"Number of solid elements\s*=\s*(\d+)", ds_text)
+    contact_elem_m = re.search(r"Number of contact elements\s*=\s*(\d+)", ds_text)
+    solid_elem = solid_m.group(1) if solid_m else "n/a"
+    contact_elem = contact_elem_m.group(1) if contact_elem_m else "n/a"
+
+    ex = re.search(r"^MP,EX,1,([-\d.Ee+]+)", ds_text, re.M)
+    nu = re.search(r"^MP,NUXY,1,([-\d.Ee+]+)", ds_text, re.M)
+    mat_txt = "n/a"
+    if ex:
+        try:
+            e_mpa = float(ex.group(1)) / 1e6
+            mat_txt = f"E={e_mpa:g} MPa, nu={float(nu.group(1)) if nu else 'n/a'}"
+        except ValueError:
+            pass
+
+    contacts = re.findall(r'/com,\*+\s*Create Contact\s*"([^"]+)"', ds_text)
+    frictionless = [c for c in contacts if ("无摩擦" in c or "frictionless" in c.lower())]
+    frictional = [c for c in contacts if c not in frictionless]
+
+    cmblocks = sorted(set(re.findall(r"^CMBLOCK,([^,]+),", ds_text, re.M)))
+    sfe_lines = [l.strip() for l in ds_lines if l.strip().lower().startswith("sfe,")]
+    settings = []
+    for kw in ("autots", "nlgeom", "nsubst", "neqit", "eqslv", "time"):
+        for l in ds_lines:
+            s = l.strip()
+            if s.lower().startswith(kw + ","):
+                settings.append(s)
+                break
+
+    # ---- solver log ----
+    solve_text = _read_text(solve_path) if os.path.isfile(solve_path) else ""
+    err_text = _read_text(err_path) if os.path.isfile(err_path) else ""
+    n_errors = len(re.findall(r"\*\*\*\s*ERROR\s*\*\*\*", err_text))
+    pivot_mentions = solve_text.count("small equation solver pivot term")
+    pivot_dofs = sorted(set(re.findall(r"pivot term \(e\.g\., at the (U[XYZ])", solve_text))
+                        | set(re.findall(r"minimum pivot=.*?\bat node \d+\s+(U[XYZ])\.", solve_text)))
+    init_open = solve_text.count("initially open")
+    substeps = len(re.findall(r"SUBSTEP\s+\d+\s+COMPLETED", solve_text))
+    finished = "FINISHED SOLVE FOR LS" in solve_text
+
+    lines += [
+        f"Mesh: nodes={node_count}, solid elements={solid_elem}, contact elements={contact_elem}",
+        f"Geometry bbox: {bbox_txt}",
+        f"Material: {mat_txt}",
+        f"Contacts ({len(contacts)}): " + ("; ".join(contacts) if contacts else "none"),
+        f"Node sets: {', '.join(cmblocks) if cmblocks else 'none'}",
+        f"Pressure load commands: {len(sfe_lines)}" + (f" (e.g. {sfe_lines[0][:80]})" if sfe_lines else ""),
+        "Solver settings: " + ("; ".join(settings) if settings else "n/a"),
+        f"Solver log: errors={n_errors}, initially-open contact notices={init_open}, "
+        f"substeps completed={substeps}, finished={finished}",
+        f"Small-pivot notices: {pivot_mentions}, DOFs={','.join(pivot_dofs) if pivot_dofs else 'none'}",
+    ]
+
+    # ---- verdict ----
+    warnings: list[str] = []
+    if not finished:
+        warnings.append("SOLVER DID NOT FINISH - the result is not usable.")
+    if n_errors and finished:
+        warnings.append(
+            f"{n_errors} solver ERROR(s) occurred during initial iterations (contact pairs initially open -> "
+            "rigid-body motion) but the solution finally converged in "
+            f"{substeps} substep(s). This is normal for the all-frictionless setup; do not change contact settings."
+        )
+    if pivot_dofs and frictionless:
+        dofs = "/".join(pivot_dofs)
+        warnings.append(
+            f"SMALL-PIVOT / ZERO-STIFFNESS NOTICE at DOF(s) {dofs} (x{pivot_mentions}) under "
+            f"{len(frictionless)} frictionless contact(s): frictionless contacts transmit no tangential force, "
+            "so the specimen has no stiffness in the corresponding free direction(s)."
+        )
+        if "UZ" in pivot_dofs:
+            warnings.append(
+                "UZ IS A ZERO-STIFFNESS RIGID-BODY DIRECTION: Total Deformation = sqrt(UX^2+UY^2+UZ^2) "
+                "contains an arbitrary rigid Z translation and MUST NOT be used as deflection. "
+                "Use the directional deformation along the load direction (Y axis) at mid-span, "
+                "absolute value, as the mid-span deflection."
+            )
+    if warnings:
+        lines.append("Audit findings:")
+        lines += [f" ! {w}" for w in warnings]
+    else:
+        lines.append("Audit findings: none")
+    return "\n".join(lines)

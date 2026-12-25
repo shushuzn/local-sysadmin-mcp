@@ -37,7 +37,7 @@ server = MCPServer(
         "finite-element analyses, automate ANSYS Workbench 2021 R1 axial-tension "
         "experiments, build Word reports and package deliverables."
     ),
-    version="4.1.0",
+    version="4.2.0",
 )
 
 Scope = Annotated[
@@ -483,15 +483,25 @@ def fea_list_jobs() -> str:
 from ansys_common import FEA_WORKDIR as _FEA_WORKDIR  # noqa: E402
 from fea_axial import fea_axial_bar_static as _fea_axial_bar_static  # noqa: E402
 from fea_workbench import (  # noqa: E402
+    wb_audit_solution as _wb_audit_solution,
     wb_check_environment as _wb_check_environment,
     wb_run_axial_bar_experiment as _wb_run_axial_bar_experiment,
     wb_run_journal as _wb_run_journal,
 )
+from fea_exp2_report import report_build_exp2 as _report_build_exp2  # noqa: E402
 from office_report import (  # noqa: E402
     report_build_exp1 as _report_build_exp1,
     report_remove_highlight as _report_remove_highlight,
 )
-from packaging import package_fea_deliverables as _package_fea_deliverables  # noqa: E402
+from packaging import (  # noqa: E402
+    check_fea_submission as _check_fea_submission,
+    package_fea_deliverables as _package_fea_deliverables,
+)
+from report_compliance import (  # noqa: E402
+    report_list_answer_fields as _report_list_answer_fields,
+    report_validate_template as _report_validate_template,
+)
+from rst_reader import fea_rst_summary as _fea_rst_summary  # noqa: E402
 
 server.tool(
     description=(
@@ -543,9 +553,58 @@ server.tool(
 server.tool(
     description=(
         "Package Workbench source files (.wbpj, *_files, geometry, results, images) into a .zip "
-        "archive and verify the archive integrity."
+        "archive; automatically skips .lock / session_files/journal2.wbjn / temp files and verifies "
+        "every member byte-for-byte against the source with SHA-256."
     )
 )(_package_fea_deliverables)
+
+server.tool(
+    description=(
+        "List every yellow-highlighted answer field (paragraphs and table cells) in a report "
+        "template or document, to know exactly which items are allowed to be filled."
+    )
+)(_report_list_answer_fields)
+
+server.tool(
+    description=(
+        "Strictly validate a generated report against its official template: only yellow-highlighted "
+        "fields, requested substitution lines, answered instruction paragraphs and screenshot "
+        "placeholders may differ; returns PASS/FAIL and every violation."
+    )
+)(_report_validate_template)
+
+server.tool(
+    description=(
+        "Build the Experiment 2 three-point bending report from the official template: fills only "
+        "yellow-highlighted fields, writes the substitution lines and geometry answer, embeds 4 real "
+        "screenshots, computes theory/errors, refuses total-deformation-as-deflection and runs the "
+        "strict template compliance check automatically."
+    )
+)(_report_build_exp2)
+
+server.tool(
+    description=(
+        "Audit a submission folder or .zip before delivery: naming (学号-姓名-实验2), required "
+        "deliverables, stale .lock / journal2.wbjn junk, wbpj relative file references and foreign "
+        "student-ID residue. Read-only."
+    )
+)(_check_fea_submission)
+
+server.tool(
+    description=(
+        "Audit a solved Workbench project without opening the GUI: reads ds.dat / solve.out / file0.err "
+        "and reports mesh, geometry bbox, material, contacts, solver errors, convergence and zero-stiffness "
+        "pivot directions (warning that Total Deformation must not be used as deflection)."
+    )
+)(_wb_audit_solution)
+
+server.tool(
+    description=(
+        "Read an ANSYS .rst with POST1 and summarise the specimen: directional displacement along the "
+        "load axis (deflection), SX max/min, Z displacement min/max/mean/std over all specimen nodes and "
+        "Total Deformation, with an explicit rigid-drift warning and the deflection value to report."
+    )
+)(_fea_rst_summary)
 
 
 if __name__ == "__main__":

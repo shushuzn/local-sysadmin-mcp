@@ -1,14 +1,41 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Deliverable packaging helper for ANSYS Workbench projects."""
+"""Deliverable packaging and submission checks for ANSYS Workbench projects."""
 
 from __future__ import annotations
 
+import hashlib
 import os
+import re
 import zipfile
 from typing import Annotated
 
 from pydantic import Field
+
+# Files that must never be delivered: Workbench session locks / journals,
+# Office lock files and in-progress temp files.
+_JUNK_BASENAMES = {".lock", "journal2.wbjn"}
+_JUNK_SUFFIXES = (".tmp", ".tmp_zip", ".tmp_highlight", ".lock")
+_STUDENT_RE = re.compile(r"^(?P<sid>\d{12})-(?P<name>[^-]+)-实验(?P<exp>\d+)")
+_ID_RE = re.compile(r"(?<!\d)(\d{12})(?!\d)")
+
+
+def _is_junk(name: str) -> bool:
+    base = os.path.basename(name).lower()
+    return (
+        base in _JUNK_BASENAMES
+        or base.startswith("~$")
+        or base.endswith(_JUNK_SUFFIXES)
+        or base.startswith(".~lock")
+    )
+
+
+def _sha256_file(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def package_fea_deliverables(
@@ -16,10 +43,12 @@ def package_fea_deliverables(
     output_zip: Annotated[str, Field(description="Absolute path of the .zip file to create.")],
     include: Annotated[list[str] | None, Field(description="Optional explicit list of relative file/directory paths to include; by default every file under source_dir is included.")] = None,
 ) -> str:
-    """Package Workbench source files (project, project_files, geometry, results) into one .zip and verify its integrity.
+    """Package Workbench source files into one .zip, skipping lock/session junk, then verify CRC and bytes.
 
-    Existing .zip files inside source_dir, temporary .lock/.tmp files and the
-    output archive itself are skipped automatically.
+    Automatically skipped (and reported): existing .zip archives, .lock files,
+    session_files/journal2.wbjn, ~$ Office locks and *.tmp files. After writing,
+    every archive member is re-read and its SHA-256 compared with the source
+    file so the archive is proven byte-identical to the delivered folder.
     """
     src = os.path.abspath(source_dir)
     if not os.path.isdir(src):
@@ -32,28 +61,38 @@ def package_fea_deliverables(
         os.makedirs(out_dir, exist_ok=True)
 
     files: list[tuple[str, str]] = []
+    skipped: list[str] = []
     if include:
         for rel in include:
             full = os.path.join(src, rel)
             if not os.path.exists(full):
                 raise FileNotFoundError(f"Included item not found: {full}")
             if os.path.isfile(full):
-                files.append((full, os.path.relpath(full, src)))
+                if _is_junk(full):
+                    skipped.append(rel.replace("\\", "/"))
+                else:
+                    files.append((full, os.path.relpath(full, src)))
             else:
                 for root, _, names in os.walk(full):
                     for name in sorted(names):
                         fp = os.path.join(root, name)
-                        files.append((fp, os.path.relpath(fp, src)))
+                        relp = os.path.relpath(fp, src).replace("\\", "/")
+                        if _is_junk(fp) or os.path.abspath(fp) == out:
+                            skipped.append(relp)
+                        else:
+                            files.append((fp, relp))
     else:
         for root, dirs, names in os.walk(src):
             dirs[:] = [d for d in dirs if d not in (".git", "__pycache__")]
             for name in sorted(names):
                 fp = os.path.join(root, name)
+                relp = os.path.relpath(fp, src).replace("\\", "/")
                 if os.path.abspath(fp) == out:
                     continue
-                if name.lower().endswith((".zip", ".lock", ".tmp")):
+                if name.lower().endswith(".zip") or _is_junk(fp):
+                    skipped.append(relp)
                     continue
-                files.append((fp, os.path.relpath(fp, src)))
+                files.append((fp, relp))
 
     if not files:
         raise ValueError(f"No files to package under: {src}")
@@ -63,21 +102,270 @@ def package_fea_deliverables(
     with zipfile.ZipFile(temp, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
         for fp, arcname in files:
             total_bytes += os.path.getsize(fp)
-            zf.write(fp, arcname.replace("\\", "/"))
+            zf.write(fp, arcname)
 
+    # CRC + byte-for-byte verification of every member
     with zipfile.ZipFile(temp, "r") as zf:
         bad = zf.testzip()
         if bad is not None:
             os.remove(temp)
             raise RuntimeError(f"Zip integrity check failed at member: {bad}")
-        member_count = len(zf.infolist())
+        members = {i.filename: i for i in zf.infolist()}
+        mismatched = []
+        for fp, arcname in files:
+            arc = arcname.replace("\\", "/")
+            if arc not in members:
+                mismatched.append(f"missing member {arc}")
+                continue
+            digest = hashlib.sha256(zf.read(arc)).hexdigest()
+            if digest != _sha256_file(fp):
+                mismatched.append(f"content mismatch {arc}")
+        if mismatched:
+            os.remove(temp)
+            raise RuntimeError("Archive verification failed: " + "; ".join(mismatched[:10]))
+        member_count = len(members)
     os.replace(temp, out)
 
-    return "\n".join([
+    lines = [
         f"Archive created: {out}",
         f"Files packaged: {member_count}",
         f"Uncompressed total: {total_bytes} bytes",
         f"Archive size: {os.path.getsize(out)} bytes",
         "Zip integrity check: OK",
-        "Top-level entries: " + ", ".join(sorted({rel.split(os.sep)[0] for _, rel in files})),
-    ])
+        "Member SHA-256 vs source: all match",
+        "Top-level entries: " + ", ".join(sorted({rel.split(os.sep)[0].split("/")[0] for _, rel in files})),
+    ]
+    if skipped:
+        lines.append("Skipped junk/archives: " + ", ".join(skipped))
+    if any(re.search(r"\.lock$|journal2\.wbjn$", s) for s in skipped):
+        lines.append("Note: stale .lock / journal2.wbjn were excluded from the archive.")
+    return "\n".join(lines)
+
+
+def _decode_wbpj(data: bytes) -> str:
+    return data.decode("utf-8", errors="replace").lstrip("\ufeff")
+
+
+def _check_wbpj(
+    wbpj_name: str,
+    wbpj_text: str,
+    entry_exists,
+    top_sid: str | None,
+    critical: list[str],
+    warnings: list[str],
+) -> dict[str, object]:
+    info: dict[str, object] = {}
+    display = re.findall(r'"DisplayText"\s*:\s*"([^"]+)"', wbpj_text)
+    project_display = next((d for d in display if d.lower().endswith(".wbpj")), None)
+    info["display"] = project_display
+    if project_display and project_display != wbpj_name:
+        warnings.append(
+            f"wbpj internal DisplayText '{project_display}' differs from file name '{wbpj_name}'"
+        )
+    # Portable paths: flag embedded absolute paths only when they point at deliverable files
+    abs_paths = sorted({
+        m for m in re.findall(r'(?<![A-Za-z0-9])[A-Za-z]:[\\/][^",\r\n<>]+', wbpj_text)
+        if re.search(r"\.(wbpj|scdoc|agdb|mechdb|docx|xlsx|rst)\b", m, re.I)
+    })
+    if abs_paths:
+        warnings.append(f"wbpj embeds absolute file path(s): {abs_paths[:3]}")
+
+    # Relative file references $(ProjectName)_files\...
+    refs = sorted(set(re.findall(r'\$\(ProjectName\)_files(?:\\[^",\s]+)+', wbpj_text)))
+    stem = os.path.splitext(wbpj_name)[0]
+    missing = []
+    for ref in refs:
+        rel = ref.replace("$(ProjectName)", stem).replace("\\", "/")
+        if not entry_exists(rel):
+            missing.append(rel)
+    info["refs"] = len(refs)
+    info["missing_refs"] = missing
+    if missing:
+        critical.append(
+            "wbpj references files missing from the submission: " + ", ".join(missing[:6])
+        )
+
+    # Foreign student id residue (e.g. project renamed without re-saving)
+    ids_in_text = set(_ID_RE.findall(wbpj_text))
+    foreign_ids = sorted(i for i in ids_in_text if top_sid and i != top_sid)
+    if foreign_ids:
+        warnings.append(
+            f"wbpj still contains other student ID(s) {foreign_ids}; project may belong to another student"
+        )
+    return info
+
+
+def check_fea_submission(
+    path: Annotated[str, Field(description="Absolute path of a submission folder or .zip archive to audit before delivery.")],
+    require_report: Annotated[bool, Field(description="Require a .docx experiment report inside the submission.")] = True,
+) -> str:
+    """Audit a submission folder or .zip: naming, required deliverables, stale .lock /
+    journal2.wbjn junk, wbpj file references and foreign student-ID residue.
+
+    Reports Critical issues (must fix) and Warnings (format/completeness), then
+    a PASS / ISSUES FOUND conclusion. Read-only: nothing is modified.
+    """
+    p = os.path.abspath(path)
+    if not os.path.exists(p):
+        raise FileNotFoundError(f"Submission not found: {p}")
+
+    critical: list[str] = []
+    warnings: list[str] = []
+    lines: list[str] = []
+
+    entries: dict[str, bytes | None] = {}  # arcname -> bytes for small text files, None otherwise
+    entry_sizes: dict[str, int] = {}
+
+    if os.path.isdir(p):
+        kind = "folder"
+        top = os.path.basename(p.rstrip("\\/"))
+        for root, dirs, names in os.walk(p):
+            dirs[:] = [d for d in dirs if d not in (".git",)]
+            for name in names:
+                fp = os.path.join(root, name)
+                rel = os.path.relpath(fp, p).replace("\\", "/")
+                entries[rel] = None
+                entry_sizes[rel] = os.path.getsize(fp)
+        def read_entry(rel: str) -> bytes:
+            return open(os.path.join(p, rel), "rb").read()
+    elif zipfile.is_zipfile(p):
+        kind = "zip"
+        with zipfile.ZipFile(p) as zf:
+            bad = zf.testzip()
+            if bad is not None:
+                critical.append(f"zip CRC error at member: {bad}")
+            names = [i.filename for i in zf.infolist() if not i.is_dir()]
+            top_set = {n.replace("\\", "/").split("/")[0] for n in names}
+            if len(top_set) == 1 and all("/" in n.replace("\\", "/") for n in names):
+                top = next(iter(top_set))
+                prefix = top + "/"
+            else:
+                top = None
+                prefix = ""
+                warnings.append(
+                    "zip has no single top-level submission folder (files sit at archive root or several roots)"
+                )
+            for n in names:
+                norm = n.replace("\\", "/")
+                rel = norm[len(prefix):] if prefix and norm.startswith(prefix) else norm
+                entries[rel] = None
+                info = zf.getinfo(n)
+                entry_sizes[rel] = info.file_size
+                if rel.lower().endswith(".wbpj"):
+                    entries[rel] = zf.read(n)
+            def read_entry(rel: str) -> bytes:
+                data = entries.get(rel)
+                if data is None:
+                    raise KeyError(rel)
+                return data
+        lines.append(f"Archive: {p} ({len(entries)} files, {os.path.getsize(p)} bytes, CRC OK)")
+    else:
+        raise ValueError(f"Not a folder or zip archive: {p}")
+
+    if kind == "folder":
+        lines.append(f"Folder: {p} ({len(entries)} files)")
+
+    # ---- top-level folder naming ----
+    top_match = _STUDENT_RE.match(top) if top else None
+    top_sid = top_match.group("sid") if top_match else None
+    if not top:
+        critical.append("top-level folder name missing (cannot verify naming)")
+    elif not top_match:
+        critical.append(
+            f"top-level name '{top}' does not follow '学号-姓名-实验2' (e.g. 202402150206-柳华伟-实验2)"
+        )
+    lines.append(f"Top-level name: {top!r} -> {'OK' if top_match else 'NON-CONFORMING'}")
+
+    # ---- junk entries ----
+    junk = sorted(rel for rel in entries if _is_junk(rel))
+    if junk:
+        lock_like = [j for j in junk if j.lower().endswith(".lock")]
+        journal_like = [j for j in junk if j.lower().endswith("journal2.wbjn")]
+        if lock_like:
+            critical.append(
+                "stale Workbench lock file(s) present: " + ", ".join(lock_like[:3])
+                + " (opening the project may fail; delete them and repackage)"
+            )
+        if journal_like:
+            critical.append(
+                "session journal journal2.wbjn present: " + ", ".join(journal_like[:3])
+                + " (stale session state; delete before delivery)"
+            )
+        rest = [j for j in junk if j not in lock_like and j not in journal_like]
+        if rest:
+            warnings.append("temp/lock junk present: " + ", ".join(rest[:5]))
+
+    # ---- deliverables ----
+    wbpjs = sorted(rel for rel in entries if rel.lower().endswith(".wbpj"))
+    docxs = sorted(rel for rel in entries if rel.lower().endswith(".docx") and not os.path.basename(rel).startswith("~$"))
+    scdocs = sorted(rel for rel in entries if rel.lower().endswith(".scdoc"))
+    zips = sorted(rel for rel in entries if rel.lower().endswith(".zip"))
+
+    if len(wbpjs) != 1:
+        critical.append(f"expected exactly one .wbpj project, found {len(wbpjs)}: {wbpjs}")
+    if not docxs and require_report:
+        critical.append("no .docx experiment report found in the submission")
+    if not scdocs:
+        warnings.append("no external geometry .scdoc found")
+
+    if wbpjs:
+        wname = os.path.basename(wbpjs[0])
+        wdir = os.path.dirname(wbpjs[0])
+        stem = os.path.splitext(wname)[0]
+        if top_match:
+            base_ok = wname.startswith(top + "-") or wname.startswith(top)
+            if not base_ok:
+                warnings.append(
+                    f"project file name '{wname}' does not start with the submission prefix '{top}'"
+                )
+            elif not re.match(r"^\d{12}-[^-]+-实验\d+-", wname):
+                warnings.append(
+                    f"project file name '{wname}' should use hyphens: '学号-姓名-实验N-有限元模拟.wbpj'"
+                )
+        files_dir = (wdir + "/" if wdir else "") + stem + "_files"
+        has_files = any(rel.startswith(files_dir + "/") for rel in entries)
+        if not has_files:
+            critical.append(f"project '{wname}' has no matching '{stem}_files/' directory")
+        else:
+            n_files = sum(1 for rel in entries if rel.startswith(files_dir + "/"))
+            lines.append(f"Project: {wbpjs[0]} -> companion _files entries: {n_files}")
+        try:
+            wtext = _decode_wbpj(read_entry(wbpjs[0]))
+            info = _check_wbpj(wname, wtext, lambda rel: rel in entries, top_sid, critical, warnings)
+            lines.append(
+                f"Project internal display name: {info.get('display')!r}; "
+                f"relative file references: {info.get('refs')} (missing: {len(info.get('missing_refs') or [])})"
+            )
+        except Exception as exc:  # pragma: no cover - defensive
+            critical.append(f"cannot parse project file {wname}: {exc}")
+
+        # foreign student IDs inside companion _files paths
+        if top_sid:
+            for rel in entries:
+                if rel.startswith(files_dir + "/"):
+                    ids = set(_ID_RE.findall(os.path.basename(rel)))
+                    if ids and top_sid not in ids:
+                        warnings.append(f"file under _files carries another student's ID: {rel}")
+                        break
+
+    for d in docxs:
+        bn = os.path.basename(d)
+        if top_match and not bn.startswith(top):
+            warnings.append(f"report file name '{bn}' does not start with the submission prefix '{top}'")
+        lines.append(f"Report: {d} ({entry_sizes[d]} bytes)")
+    if scdocs:
+        lines.append("Geometry scdoc: " + ", ".join(scdocs[:3]))
+    if zips:
+        lines.append("Nested zip archives present: " + ", ".join(zips[:3]))
+
+    total = sum(entry_sizes.values())
+    lines.append(f"Total files: {len(entries)}, uncompressed {total} bytes")
+
+    if critical:
+        lines.append(f"Critical issues ({len(critical)}):")
+        lines += [f" - {c}" for c in critical]
+    if warnings:
+        lines.append(f"Warnings ({len(warnings)}):")
+        lines += [f" - {w}" for w in warnings]
+    lines.append("Conclusion: " + ("ISSUES FOUND - fix critical issues before delivery" if critical else "PASS"))
+    return "\n".join(lines)
