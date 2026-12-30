@@ -39,7 +39,7 @@ server = MCPServer(
         "finite-element analyses, automate ANSYS Workbench 2021 R1 axial-tension "
         "experiments, build Word reports and package deliverables."
     ),
-    version="4.5.0",
+    version="4.6.0",
 )
 
 Scope = Annotated[
@@ -404,7 +404,7 @@ from fea_workbench import (  # noqa: E402
     wb_run_journal as _wb_run_journal,
 )
 from fea_exp2_report import report_build_exp2 as _report_build_exp2  # noqa: E402
-from fea_exp3 import wb_audit_exp3_project as _wb_audit_exp3_project  # noqa: E402
+from fea_audit import wb_audit_fea_project as _wb_audit_fea_project  # noqa: E402
 from figure_gate import (  # noqa: E402
     fea_audit_figures as _fea_audit_figures,
     fea_capture_script as _fea_capture_script,
@@ -517,14 +517,14 @@ server.tool(
 
 server.tool(
     description=(
-        "Audit an experiment-3 project (低碳钢 elastoplastic tension of a cylinder) against the lab steps "
-        "without opening the GUI: EngineeringData 低碳钢 (E=200000 MPa, nu=0.30, 9-row MISO table), "
-        "no external file/material-source references (designPoint.wbdp Disk paths / SourceFileReference), "
-        "material assigned to the body, step-3 geometry .scdoc, ds.dat diameter/length/fixed support/"
-        "+5 mm Z displacement/large deflection/auto time stepping/substeps 200/100/1000, result objects "
-        "(等效应力/等效塑性应变/力反应), file.rst presence and stale .files.backup/_ProjectScratch/.lock junk. Read-only."
+        "Generic read-only audit of any Workbench project folder: checks external material/file references "
+        "(designPoint.wbdp Disk paths / SourceFileReference), stale .files.backup/_ProjectScratch/.lock/"
+        "crash-journal leftovers, EngineeringData/MatML materials, geometry .scdoc & file.rst presence. "
+        "An optional JSON spec supplies assignment-independent requirements (material properties/hardening "
+        "table, expected geometry extents, displacement BC, fixed support, solver settings/substeps, "
+        "result object names, required filename globs); no assignment values are hardcoded."
     )
-)(_wb_audit_exp3_project)
+)(_wb_audit_fea_project)
 
 server.tool(
     description=(

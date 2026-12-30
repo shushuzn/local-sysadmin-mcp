@@ -45,7 +45,7 @@ def _decode_text(data: bytes) -> str:
 
 
 def _external_refs_in_text(text: str) -> list[str]:
-    from fea_exp3 import external_reference_issues
+    from fea_audit import external_reference_issues
 
     return external_reference_issues(text)
 
@@ -248,6 +248,7 @@ def check_fea_submission(
     experiment_no: Annotated[int | None, Field(description="Expected experiment number N in the naming rule '学号-姓名-实验N' (e.g. 2). Omit to accept any N.")] = None,
     figure_manifest: Annotated[str | None, Field(description="Optional figures_manifest.json to validate: every view figure must be a real window screen capture; exported view images are rejected.")] = None,
     required_figures: Annotated[list[str] | None, Field(description="Required figure keys when validating a manifest (e.g. ['geom','total','dir','stress']); default all recorded keys.")] = None,
+    required_geometry_pattern: Annotated[str | None, Field(description="Optional filename glob (e.g. '*-几何结构.scdoc') that a geometry .scdoc inside the submission must match; when given, no match is critical.")] = None,
 ) -> str:
     """Audit a submission folder or .zip: naming, required deliverables, stale .lock /
     journal2.wbjn junk, wbpj file references, foreign student-ID residue and figure
@@ -400,12 +401,16 @@ def check_fea_submission(
         critical.append(f"expected exactly one .wbpj project, found {len(wbpjs)}: {wbpjs}")
     if not docxs and require_report:
         critical.append("no .docx experiment report found in the submission")
-    if exp_no == 3:
-        named_geom = [s for s in scdocs if "实验3" in s and "几何结构" in s]
-        if not named_geom:
+    if required_geometry_pattern:
+        import fnmatch
+        matched = [
+            s for s in scdocs
+            if fnmatch.fnmatch(os.path.basename(s), required_geometry_pattern) or fnmatch.fnmatch(s, required_geometry_pattern)
+        ]
+        if not matched:
             critical.append(
-                "step-3 geometry file '<学号>-<姓名>-实验3-几何结构.scdoc' missing "
-                "(save the SpaceClaim geometry separately with the required name)"
+                f"required geometry file matching '{required_geometry_pattern}' is missing "
+                "(save the geometry separately with the required name)"
             )
     elif not scdocs:
         warnings.append("no external geometry .scdoc found")
