@@ -475,14 +475,16 @@ async def wb_run_journal(
     journal_script: Annotated[str, Field(description="Full Workbench journal (.wbjn) script text to execute in batch mode.")],
     project_path: Annotated[str | None, Field(description="Optional existing .wbpj project to open with -F.")] = None,
     timeout: Annotated[float, Field(description="Batch timeout in seconds.")] = 900.0,
-    clean_stale: Annotated[bool, Field(description="Before opening project_path, remove stale Workbench artifacts (.lock and session_files/journal2.wbjn) whose presence makes the open fail.")] = True,
+    clean_stale: Annotated[bool, Field(description="Remove stale session_files/journal2.wbjn before opening project_path. Never removes .lock; refuses to run if the project is open (.lock present).")] = False,
 ) -> str:
     """Execute an arbitrary Workbench journal script in batch mode (-B -R).
 
     Useful for advanced/custom Workbench automation beyond the built-in
-    axial-tension workflow. When an existing project is opened, stale
-    `.lock` / `session_files/journal2.wbjn` files left by a previous crashed
-    or zipped session are removed first (set clean_stale=False to disable).
+    experiment-1 workflow. This function never touches the interactive Workbench
+    GUI and never deletes `.lock`: if project_path is open in Workbench
+    (`.lock` exists), it stops with an error so the user's window is not disturbed.
+    With clean_stale=True only a leftover session_files/journal2.wbjn is removed
+    (and only when no .lock is present).
     Returns the process exit code and captured output.
     """
     if not journal_script.strip():
@@ -495,24 +497,28 @@ async def wb_run_journal(
         handle.write(journal_script)
 
     cleaned: list[str] = []
-    if project_path and clean_stale:
+    if project_path:
         proj = os.path.abspath(project_path)
         stem = os.path.splitext(proj)[0]
-        candidates = [
+        lock_candidates = [
             os.path.join(stem + "_files", ".lock"),
-            os.path.join(stem + "_files", "session_files", "journal2.wbjn"),
             proj + ".lock",
         ]
-        for path in candidates:
+        for path in lock_candidates:
             if os.path.isfile(path):
-                try:
-                    os.remove(path)
-                    cleaned.append(path)
-                except OSError as exc:
-                    raise RuntimeError(
-                        f"Cannot remove stale Workbench file {path}: {exc}. "
-                        "Close the Workbench window that holds the project and retry."
-                    ) from exc
+                raise RuntimeError(
+                    f"Project appears to be open in Workbench (lock file present: {path}). "
+                    "Close the project window yourself first; this tool does not delete .lock or restart Workbench."
+                )
+        if clean_stale:
+            candidates = [os.path.join(stem + "_files", "session_files", "journal2.wbjn")]
+            for path in candidates:
+                if os.path.isfile(path):
+                    try:
+                        os.remove(path)
+                        cleaned.append(path)
+                    except OSError as exc:
+                        raise RuntimeError(f"Cannot remove stale Workbench journal {path}: {exc}.") from exc
 
     args = [WORKBENCH_EXE, "-B"]
     if project_path:
@@ -632,11 +638,23 @@ def wb_audit_solution(
 
     ex = re.search(r"^MP,EX,1,([-\d.Ee+]+)", ds_text, re.M)
     nu = re.search(r"^MP,NUXY,1,([-\d.Ee+]+)", ds_text, re.M)
+    mat_names: list[str] = []
+    matml_path = os.path.join(mech, "MatML.xml")
+    if os.path.isfile(matml_path):
+        mat_names = re.findall(r"<Name>([^<]+)</Name>", _read_text(matml_path))
+    tb = re.search(r"^TB,PLAS,(\d+),(\d+),(\d+),([A-Za-z]+)", ds_text, re.M | re.I)
+    tbpt_count = len(re.findall(r"^TBPT,,", ds_text, re.M))
     mat_txt = "n/a"
     if ex:
         try:
             e_mpa = float(ex.group(1)) / 1e6
             mat_txt = f"E={e_mpa:g} MPa, nu={float(nu.group(1)) if nu else 'n/a'}"
+            if mat_names:
+                mat_txt += f", material={'/'.join(mat_names[:3])}"
+            if tb:
+                mat_txt += f", plasticity={tb.group(4).upper()} {tbpt_count} rows"
+            else:
+                mat_txt += ", plasticity=none"
         except ValueError:
             pass
 
@@ -646,11 +664,16 @@ def wb_audit_solution(
 
     cmblocks = sorted(set(re.findall(r"^CMBLOCK,([^,]+),", ds_text, re.M)))
     sfe_lines = [l.strip() for l in ds_lines if l.strip().lower().startswith("sfe,")]
+    disp_lines = [
+        l.strip() for l in ds_lines
+        if re.match(r"^d,all,(ux|uy|uz),", l.strip(), flags=re.I)
+    ]
+    has_fixed = bool(re.search(r"^\s*d,all,all\b", ds_text, flags=re.M | re.I))
     settings = []
-    for kw in ("autots", "nlgeom", "nsubst", "neqit", "eqslv", "time"):
+    for kw in ("autots", "nlgeom", "nsub", "neqit", "eqslv", "time"):
         for l in ds_lines:
             s = l.strip()
-            if s.lower().startswith(kw + ","):
+            if s.lower().startswith(kw + ",") or s.lower().startswith(kw + " "):
                 settings.append(s)
                 break
 
@@ -673,6 +696,8 @@ def wb_audit_solution(
         + (f" (frictionless={len(frictionless)}, frictional={len(frictional)})" if contacts else ""),
         f"Node sets: {', '.join(cmblocks) if cmblocks else 'none'}",
         f"Pressure load commands: {len(sfe_lines)}" + (f" (e.g. {sfe_lines[0][:80]})" if sfe_lines else ""),
+        f"Displacement BCs: {len(disp_lines)}, fixed support (d,all,all): {'yes' if has_fixed else 'no'}"
+        + (f" (e.g. {disp_lines[0][:60]})" if disp_lines else ""),
         "Solver settings: " + ("; ".join(settings) if settings else "n/a"),
         f"Solver log: errors={n_errors}, initially-open contact notices={init_open}, "
         f"substeps completed={substeps}, finished={finished}",

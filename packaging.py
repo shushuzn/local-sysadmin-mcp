@@ -14,7 +14,7 @@ from pydantic import Field
 
 # Files that must never be delivered: Workbench session locks / journals,
 # Office lock files and in-progress temp files.
-_JUNK_BASENAMES = {".lock", "journal2.wbjn"}
+_JUNK_BASENAMES = {".lock", "journal2.wbjn", "journal2_crashed.wbjn"}
 _JUNK_SUFFIXES = (".tmp", ".tmp_zip", ".tmp_highlight", ".lock")
 _STUDENT_RE = re.compile(r"^(?P<sid>\d{12})-(?P<name>[^-]+)-实验(?P<exp>\d+)")
 _ID_RE = re.compile(r"(?<!\d)(\d{12})(?!\d)")
@@ -28,6 +28,26 @@ def _is_junk(name: str) -> bool:
         or base.endswith(_JUNK_SUFFIXES)
         or base.startswith(".~lock")
     )
+
+
+def _is_skipped_dir(name: str) -> bool:
+    """Workbench backup/scratch directories that must stay out of deliverables."""
+    return name.endswith(".backup") or name == "_ProjectScratch"
+
+
+def _decode_text(data: bytes) -> str:
+    for enc in ("utf-8-sig", "utf-8", "gbk", "gb18030"):
+        try:
+            return data.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return data.decode("utf-8", errors="replace")
+
+
+def _external_refs_in_text(text: str) -> list[str]:
+    from fea_exp3 import external_reference_issues
+
+    return external_reference_issues(text)
 
 
 def _sha256_file(path: str) -> str:
@@ -62,6 +82,7 @@ def package_fea_deliverables(
 
     files: list[tuple[str, str]] = []
     skipped: list[str] = []
+    skipped_dirs: list[str] = []
     if include:
         for rel in include:
             full = os.path.join(src, rel)
@@ -73,7 +94,16 @@ def package_fea_deliverables(
                 else:
                     files.append((full, os.path.relpath(full, src)))
             else:
-                for root, _, names in os.walk(full):
+                for root, dirs, names in os.walk(full):
+                    keep = []
+                    for d in dirs:
+                        if d in (".git", "__pycache__"):
+                            continue
+                        if _is_skipped_dir(d):
+                            skipped_dirs.append(os.path.relpath(os.path.join(root, d), src).replace("\\", "/"))
+                            continue
+                        keep.append(d)
+                    dirs[:] = keep
                     for name in sorted(names):
                         fp = os.path.join(root, name)
                         relp = os.path.relpath(fp, src).replace("\\", "/")
@@ -83,7 +113,15 @@ def package_fea_deliverables(
                             files.append((fp, relp))
     else:
         for root, dirs, names in os.walk(src):
-            dirs[:] = [d for d in dirs if d not in (".git", "__pycache__")]
+            keep = []
+            for d in dirs:
+                if d in (".git", "__pycache__"):
+                    continue
+                if _is_skipped_dir(d):
+                    skipped_dirs.append(os.path.relpath(os.path.join(root, d), src).replace("\\", "/"))
+                    continue
+                keep.append(d)
+            dirs[:] = keep
             for name in sorted(names):
                 fp = os.path.join(root, name)
                 relp = os.path.relpath(fp, src).replace("\\", "/")
@@ -143,8 +181,10 @@ def package_fea_deliverables(
     ]
     if skipped:
         lines.append("Skipped junk/archives: " + ", ".join(skipped))
-    if any(re.search(r"\.lock$|journal2\.wbjn$", s) for s in skipped):
-        lines.append("Note: stale .lock / journal2.wbjn were excluded from the archive.")
+    if skipped_dirs:
+        lines.append("Skipped backup/scratch directories: " + ", ".join(skipped_dirs))
+    if any(re.search(r"\.lock$|journal2(_crashed)?\.wbjn$", s) for s in skipped):
+        lines.append("Note: stale .lock / journal2.wbjn / journal2_crashed.wbjn were excluded from the archive.")
     return "\n".join(lines)
 
 
@@ -266,7 +306,11 @@ def check_fea_submission(
                 entries[rel] = None
                 info = zf.getinfo(n)
                 entry_sizes[rel] = info.file_size
-                if rel.lower().endswith(".wbpj"):
+                low = os.path.basename(rel).lower()
+                if rel.lower().endswith(".wbpj") or (
+                    info.file_size <= 5 * 1024 * 1024
+                    and (low.endswith((".wbpj", ".wbdp", ".engd")) or low == "engineeringdata.xml")
+                ):
                     entries[rel] = zf.read(n)
             def read_entry(rel: str) -> bytes:
                 data = entries.get(rel)
@@ -299,10 +343,21 @@ def check_fea_submission(
     lines.append(f"Top-level name: {top!r} -> {'OK' if top_match else 'NON-CONFORMING'}")
 
     # ---- junk entries ----
+    stale_dirs = sorted({
+        part for rel in entries for part in rel.split("/")
+        if part.endswith(".backup") or part == "_ProjectScratch"
+    })
+    if stale_dirs:
+        critical.append(
+            "stale Workbench backup/scratch directory present: " + ", ".join(stale_dirs[:3])
+            + " (invalid backup directory; move it out of the project folder before delivery - "
+              "solving may also prompt to replace file.rst)"
+        )
+
     junk = sorted(rel for rel in entries if _is_junk(rel))
     if junk:
         lock_like = [j for j in junk if j.lower().endswith(".lock")]
-        journal_like = [j for j in junk if j.lower().endswith("journal2.wbjn")]
+        journal_like = [j for j in junk if j.lower().endswith(("journal2.wbjn", "journal2_crashed.wbjn"))]
         if lock_like:
             critical.append(
                 "stale Workbench lock file(s) present: " + ", ".join(lock_like[:3])
@@ -310,12 +365,30 @@ def check_fea_submission(
             )
         if journal_like:
             critical.append(
-                "session journal journal2.wbjn present: " + ", ".join(journal_like[:3])
-                + " (stale session state; delete before delivery)"
+                "session journal present: " + ", ".join(journal_like[:3])
+                + " (stale session state / crash recovery prompt; remove before delivery)"
             )
         rest = [j for j in junk if j not in lock_like and j not in journal_like]
         if rest:
             warnings.append("temp/lock junk present: " + ", ".join(rest[:5]))
+
+    # ---- external file / material source references (project must be self-contained) ----
+    ref_files = sorted(
+        rel for rel in entries
+        if os.path.basename(rel).lower().endswith((".wbpj", ".wbdp", ".engd"))
+        or os.path.basename(rel).lower() == "engineeringdata.xml"
+    )
+    for rel in ref_files:
+        if entry_sizes.get(rel, 0) > 5 * 1024 * 1024:
+            continue
+        try:
+            data = entries.get(rel)
+            if data is None:
+                data = read_entry(rel)
+        except Exception:
+            continue
+        for ref in _external_refs_in_text(_decode_text(data)):
+            critical.append(f"external file/material reference in {rel}: {ref}")
 
     # ---- deliverables ----
     wbpjs = sorted(rel for rel in entries if rel.lower().endswith(".wbpj"))
@@ -327,7 +400,14 @@ def check_fea_submission(
         critical.append(f"expected exactly one .wbpj project, found {len(wbpjs)}: {wbpjs}")
     if not docxs and require_report:
         critical.append("no .docx experiment report found in the submission")
-    if not scdocs:
+    if exp_no == 3:
+        named_geom = [s for s in scdocs if "实验3" in s and "几何结构" in s]
+        if not named_geom:
+            critical.append(
+                "step-3 geometry file '<学号>-<姓名>-实验3-几何结构.scdoc' missing "
+                "(save the SpaceClaim geometry separately with the required name)"
+            )
+    elif not scdocs:
         warnings.append("no external geometry .scdoc found")
 
     if wbpjs:
