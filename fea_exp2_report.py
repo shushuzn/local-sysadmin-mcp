@@ -26,7 +26,7 @@ from docx.text.paragraph import Paragraph
 from pydantic import Field
 
 from figure_gate import require_valid_figures
-from report_compliance import _has_img, _has_yellow, strip_yellow, validate_or_raise
+from report_compliance import _has_yellow, strip_yellow, validate_or_raise
 
 IMAGE_GEOM = "【在此插入相应截图】"
 IMAGE_RESULT = "【在此插入结果云图】"

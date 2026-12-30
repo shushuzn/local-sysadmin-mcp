@@ -371,7 +371,7 @@ def _summarise_records(
         f"Normal stress {comp}:",
         f"  max = {s_max:.4f} MPa (node {s_maxn} at x={smax_xyz[0]:.3f}, y={smax_xyz[1]:.3f}, z={smax_xyz[2]:.3f} mm)",
         f"  min = {s_min:.4f} MPa (node {s_minn} at x={smin_xyz[0]:.3f}, y={smin_xyz[1]:.3f}, z={smin_xyz[2]:.3f} mm)",
-        "Displacement statistics over all specimen nodes (rigid-translation check):",
+        f"Displacement statistics over {count} averaged specimen nodes (rigid-translation check):",
     ]
     for ax in ("X", "Y", "Z"):
         lo, hi, lon = axis_stats[ax]

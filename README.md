@@ -1,4 +1,4 @@
-# local-sysadmin MCP server (v4.4.0)
+# local-sysadmin MCP server (v4.4.1)
 
 本地 Windows 系统管理 + ANSYS 有限元自动化 MCP 服务（Python、stdio JSON-RPC 2.0）。
 v4.0.0 在原有环境变量 / 许可证诊断 / APDL 批处理基础上，补齐了 **Workbench 2021 R1 界面流程的全套无头自动化**、**矩形杆轴向拉伸参数化算例**、**实验报告自动生成** 与 **源文件打包**；v4.1.0 将 `wb_run_axial_bar_experiment` 调整为与手工 GUI 同构的建模方式（实体位于草图原点、不建命名选择、六面 Sizing 网格控制、按几何面拾取约束与载荷），并不再导出云图截图。v4.2.0 针对实验 2 暴露的问题加固：报告模板严格合规校验、实验 2 三点弯报告生成、无摩擦模型总变形/定向变形防呆、`.rst` 结果摘要、提交包与文件夹审计、Workbench 打开前自动清理残留 `.lock` / `journal2.wbjn`。v4.3.0 是一次质量加固：路径配置环境变量化、超时终止进程树、报告合规新增 run 级格式/黄色底纹/修订检查、`report_build_exp2` 无条件校验挠度与跨中 Y 位移一致并参数化模板与辊径、`fea_rst_summary` 改为跨中带挠度并泛化应力分量/载荷步/全轴刚移统计、打包校验成员集合一致、`check_fea_submission` 实验号可配置，并补齐 pytest 测试套件与 CI。v4.4.0 针对“报告插图必须为真实屏幕截图、禁止软件导出图”的硬性要求全面加固：新增 `figure_gate` 模块与 3 个工具（截图脚本生成、截图裁剪与清单、截图溯源审计）；`report_build_exp1` / `report_build_exp2` 嵌入图片前强制校验 `figures_manifest.json`，导出图、缺几何图、时间未刷新导致的重复截图、尺寸不足、哈希过期一律拒绝；`check_fea_submission` 将 wbpj 内部项目名与文件名不一致升级为严重问题、新增超大/缺失 `.rst` 提示，并在提供清单时执行截图溯源审计；新增 17 项测试，共 59 项。
@@ -19,7 +19,7 @@ v4.0.0 在原有环境变量 / 许可证诊断 / APDL 批处理基础上，补�
 | `packaging.py` | `.wbpj` + `_files` 等源文件压缩、成员集合与字节校验、提交物审计 |
 | `requirements.txt` | Python 依赖 |
 | `pyproject.toml` | 项目元数据、pytest 配置、`dev` 可选依赖 |
-| `tests/` | pytest 单元测试（59 项，不依赖 ANSYS，可在 CI 运行） |
+| `tests/` | pytest 单元测试（62 项，不依赖 ANSYS，可在 CI 运行） |
 | `.github/workflows/ci.yml` | GitHub Actions：Python 3.11 / 3.13 下安装、pytest、compileall |
 
 ## 安装（默认清华源）
@@ -126,7 +126,7 @@ uv pip install --python "C:\Python313\python.exe" `
 | 工具 | 说明 |
 |---|---|
 | **`report_build_exp1`** | 复制实验报告模板 → 填姓名/学号/班级、参数表、理论计算（含代入推导行）、结果空位、结果对比表（理论值 / ANSYS 值 / 相对误差）→ 强制校验 `figures_manifest.json`（截图溯源，导出图拒绝）→ 按占位符顺序插入 5 张截图（geom / dir / stress / strain / total）→ 保存并复查未填占位符 |
-| **`report_remove_highlight`** | 清除 `.docx` 黄色高亮底纹；`only_text="高242"` 时仅清除含该文字的段落（保留其余高亮），默认原地修改 |
+| **`report_remove_highlight`** | 清除 `.docx` 黄色高亮底纹；`only_text="示例班级"` 时仅清除含该文字的段落（保留其余高亮），默认原地修改 |
 | **`package_fea_deliverables`** | 将 `.wbpj`、`*_files/`、几何 `.scdoc`、结果图片等打包为 `.zip`；自动跳过旧 zip、`.lock`、`session_files/journal2.wbjn`、`~$`、`*.tmp`，并做 `testzip` + 逐成员 SHA-256 与磁盘一致性校验，同时要求归档成员集合与待打包文件完全一致（缺成员、重复成员名、多余成员均报错） |
 | **`report_list_answer_fields`** | 列出模板/报告中所有黄色高亮可填字段（段落与表格单元格），同时识别 `w:highlight val="yellow"` 与黄色底纹 `w:shd`，明确"只允许改标黄项"的边界 |
 | **`report_validate_template`** | 严格比对报告与模板：只允许标黄字段、锚定插入的代入过程、作答替换的设问段、截图占位不同；同时比对非作答内容的 run 级格式 `w:rPr`，并拒绝报告引入修订标记（`w:ins`/`w:del` 等）；输出 PASS/FAIL 与全部违规项 |
@@ -157,7 +157,7 @@ uv pip install --python "C:\Python313\python.exe" `
 1. **不要占用用户桌面**：Workbench GUI 只在电脑操作插件的隔离会话（`child_session`）中启动，通过 `open_app` 打开工程，窗口截屏在 Mechanical 进程内完成；不要在自己本机桌面开 Workbench，也不要自造隐藏桌面。
 2. **每个占位图都要截**：几何视图与全部结果图（含不同载荷/时间水平）都要在截图表内；几何图漏截、沿用旧导出图会被 `fea_audit_figures` 判缺图。
 3. **截图脚本用工具生成**：`fea_capture_script` 产出的脚本固定 `DisplayTime → EvaluateAllResults → Activate → pump → snap` 顺序，先设时间再求值再激活；脚本中不存在任何导出 API。
-4. **只保留纯图形视口**：截图不得带四周的菜单栏、工具栏、模型树、停靠面板与状态栏。`fea_finalize_figures(raw_dir, out_dir, specs, crop_box=[左,上,右,下])` 裁出视口并写出 `figures_manifest.json`；1280×854 窗口实测：结果云图视口 `[196,170,1280,620]`（1084×450），几何视图视口 `[196,170,1280,785]`（1084×615）。
+4. **只保留纯图形视口**：截图不得带四周的菜单栏、工具栏、模型树、停靠面板与状态栏。`fea_finalize_figures(raw_dir, out_dir, specs, crop_box=[左,上,右,下])` 裁出视口并写出 `figures_manifest.json`；`crop_box` 需按本机窗口布局用参数传入（示例见工具说明）。
 5. **报告构建强制校验**：`report_build_exp1` / `report_build_exp2` 在嵌入图片前调用 `figure_gate.require_valid_figures`，默认在 `images["geom"]` 同目录查找 `figures_manifest.json`；无清单、导出图、缺键、路径与清单不一致、重复截图、尺寸不足、哈希过期都会抛 `FigureGateError`，报告不会生成。
 6. **交付审计**：`check_fea_submission` 在文件夹顶层发现 `figures_manifest.json` 时自动审计，不合格项计为 Critical，结论为 `ISSUES FOUND`。
 
@@ -167,30 +167,13 @@ uv pip install --python "C:\Python313\python.exe" `
 |---|---|
 | Workbench 项目、SpaceClaim 长方体建模、`.scdoc` 关联 | `wb_run_axial_bar_experiment`（Workbench 批处理内 SpaceClaim 容器 `BlockBody.Create`） |
 | 结构钢 E=200000 MPa、ν=0.30 | 工程数据默认 Structural Steel（脚本校验入参 E/ν，其他值拒绝） |
-| 网格尺寸 5 mm | `mesh_size` → `Mesh.AddSizing()` 作用于全部 6 个面，实测 1013 节点 / 144 单元（120×12×6） |
+| 网格尺寸 5 mm | `mesh_size` → `Mesh.AddSizing()` 作用于全部 6 个面 |
 | 左端固定、右端 800 N 拉力 | 几何面选择（X 最小 / X 最大端面）+ `AddFixedSupport` / `AddForce` 分量 |
 | 定向变形 / 总变形 / 法向应力 / 法向弹性应变 | 四个 `Add*` 结果对象，求极值 / 平均值 / 中部探针值 |
-| 探针读取杆件中部值 | `PlotData` 中点截面节点平均（29 个节点） |
+| 探针读取杆件中部值 | `PlotData` 中点截面节点平均 |
 | 参数化矩形杆拉伸算例 | `fea_axial_bar_static`（APDL SOLID185） |
 | 报告生成、插图、误差表 | `report_build_exp1` |
 | 源文件压缩包 | `package_fea_deliverables` |
-
-## 实测结果（2026-12-16，v4.0.0 全局网格路径，L=100 b=15 h=8 F=800，E=200000，ν=0.3）
-
-- 网格：849 节点 / 120 单元。
-- 定向变形最大值：3.320227e-06 m（0.0033202 mm），理论 0.0033333 mm，误差 0.39%。
-- 总变形最大值：3.321315e-06 m（0.0033213 mm）。
-- 中部探针：法向应力 6666666.1 Pa（6.6667 MPa，误差 0.00%）；法向弹性应变 3.3333×10⁻⁵（误差 0.00%）。
-- 对比：GUI 手工流程结果完全一致。
-
-## 实测结果（2026-12-20，v4.1.0 面 Sizing 路径，L=120 b=12 h=6 F=800，E=200000，ν=0.3）
-
-- 几何：实体位于 (2, 0, 2) 至 (122, 12, 8) mm，默认实体名；面 ID 5–10，固定面 6，加载面 8。
-- 网格：`面尺寸调整` 作用于全部 6 个面，5 mm，1013 节点 / 144 单元；批量耗时 261.9 s。
-- 定向变形最大值：6.649528e-06 m（0.0066495 mm），理论 0.0066667 mm，误差 0.26%。
-- 总变形最大值：6.650468e-06 m（0.0066505 mm）。
-- 中部探针：法向应力 11.1111 MPa（29 节点，误差 0.00%）；法向弹性应变 5.5556×10⁻⁵（误差 0.00%）；结果范围 9.0384–14.0869 MPa。
-- 对比：与实验 1 报告的 800 N 手工 GUI 结果完全一致。
 
 ## 已知限制
 
@@ -208,12 +191,14 @@ uv pip install --python "C:\Python313\python.exe" `
 
 ```powershell
 python -m pip install -r requirements.txt pytest
-python -m pytest -q          # 59 passed
+python -m pytest -q          # 62 passed
 ```
 
 `.github/workflows/ci.yml` 在 Ubuntu 上以 Python 3.11 / 3.13 执行 `pip install -e ".[dev]"`、`python -m pytest` 与 `python -m compileall -q .`。
 
 ## 版本记录
+
+- **v4.4.1**（2026-12-31）：`report_remove_highlight` 与 `report_compliance` 统一黄色判定：只清除 `w:highlight val="yellow"` 与黄色 `w:shd`（含目标文本所在表格单元格底纹），不再误删非黄色高亮与 `fill="auto"` 底纹；`only_text` 同时作用于匹配文字所在段落与单元格；临时文件异常时清理；修复 `wb_audit_solution` 应力范围/均值缺项时的格式化崩溃与重复统计、`rst_reader` 统计节点数未输出、文件句柄未关闭及未使用导入；README 清除具体实验数据与个人班级示例。测试 59 → 62 项。
 
 - **v4.4.0**（2026-12-30）：截图溯源强制化（针对实验 3 报告违规使用导出图、漏截几何图、截图时间未刷新、重复截图、整窗截图带菜单栏未裁剪等问题）：新增 `figure_gate.py` 与 `fea_capture_script` / `fea_finalize_figures` / `fea_audit_figures`；`fea_finalize_figures` 支持 `crop_box` 裁成纯图形视口（去掉菜单/工具栏/模型树/停靠面板/状态栏/任务栏）；`report_build_exp1` / `report_build_exp2` 嵌入图片前强制校验 `figures_manifest.json`（导出图、缺几何图、重复截图、尺寸不足、哈希过期一律拒绝）；`check_fea_submission` 把 wbpj 内部显示名与文件名不一致升级为严重问题，新增超大/缺失 `.rst` 提示与截图清单审计；测试 42 → 59 项。
 - **v4.3.0**（2026-12-29）：质量加固（全部 8 项）：① `report_build_exp2` 挠度防呆改为无条件校验 `deflection == |mid-span UY|`；② `report_compliance` 增加 run 级 `w:rPr` 比对、黄色底纹 `w:shd` 识别与剥离、修订标记（`w:ins`/`w:del` 等）检测；③ `fea_rst_summary` 改为跨中带挠度、应力分量/载荷步/跨中带半宽可配、X/Y/Z 全轴刚移统计、空节点集保护；④ 新增 `tests/` 42 项 pytest 与 `pyproject.toml`；⑤ ANSYS 路径/版本环境变量化（`ansys_common.py`），`server.py` 去掉重复定义；⑥ 模板锚点/标签 `template_spec` 化、辊径/压头/中心位置参数化、`check_fea_submission(experiment_no=...)`、打包校验成员集合一致；⑦ 超时终止进程树（`taskkill /F /T` / `killpg`）覆盖 APDL、Workbench、POST1；⑧ 新增 GitHub Actions CI。

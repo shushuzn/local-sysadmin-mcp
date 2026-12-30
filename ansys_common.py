@@ -193,4 +193,4 @@ async def run_solver(jobname: str, timeout: float) -> tuple[int, str, str]:
     except asyncio.TimeoutError:
         await terminate_process_tree(proc)
         raise RuntimeError(f"ANSYS run exceeded timeout of {timeout} s")
-    return proc.returncode, out, stderr.decode("utf-8", errors="replace")
+    return (proc.returncode if proc.returncode is not None else -1), out, stderr.decode("utf-8", errors="replace")

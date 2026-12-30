@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
 import zipfile
 from copy import deepcopy
 from typing import Annotated, Any
@@ -341,15 +340,52 @@ def report_build_exp1(
     return "\n".join(lines)
 
 
+_HIGHLIGHT_RE = re.compile(r"<w:highlight\b[^>]*?(?:/>|>\s*</w:highlight>)")
+_SHD_RE = re.compile(r"<w:shd\b[^>]*?(?:/>|>\s*</w:shd>)")
+_XML_ATTR_RE = re.compile(r'w:([A-Za-z]+)="([^"]*)"')
+
+
+def _strip_yellow_tags(xml: str) -> tuple[str, int, int]:
+    """Strip yellow w:highlight and yellow w:shd nodes (same rule as report_compliance)."""
+    from report_compliance import _is_yellow_hex
+
+    removed_hl = 0
+    removed_shd = 0
+
+    def repl_hl(match: re.Match) -> str:
+        nonlocal removed_hl
+        attrs = dict(_XML_ATTR_RE.findall(match.group(0)))
+        if attrs.get("val") == "yellow":
+            removed_hl += 1
+            return ""
+        return match.group(0)
+
+    def repl_shd(match: re.Match) -> str:
+        nonlocal removed_shd
+        attrs = dict(_XML_ATTR_RE.findall(match.group(0)))
+        fill = attrs.get("fill")
+        color = attrs.get("color")
+        if _is_yellow_hex(fill) or (attrs.get("val") == "solid" and _is_yellow_hex(color)):
+            removed_shd += 1
+            return ""
+        return match.group(0)
+
+    xml = _HIGHLIGHT_RE.sub(repl_hl, xml)
+    xml = _SHD_RE.sub(repl_shd, xml)
+    return xml, removed_hl, removed_shd
+
+
 def report_remove_highlight(
     docx_path: Annotated[str, Field(description="Absolute path to the .docx file to modify.")],
-    only_text: Annotated[str | None, Field(description="If given, remove highlight only in paragraphs whose text contains this string; otherwise remove all highlights in the document.")] = None,
+    only_text: Annotated[str | None, Field(description="If given, remove yellow highlight/shading only in table cells and paragraphs whose text contains this string; otherwise remove all yellow markings in the document body.")] = None,
     output_path: Annotated[str | None, Field(description="Optional output path; if omitted the file is modified in place.")] = None,
 ) -> str:
-    """Remove yellow highlight backgrounds from a .docx file (in place by default).
+    """Remove yellow highlight/shading backgrounds from a .docx body (in place by default).
 
-    When only_text is supplied (for example '高242'), only paragraphs containing
-    that text are touched; all other highlights remain unchanged.
+    Only yellow w:highlight (val="yellow") and yellow w:shd (fill/color judged by the
+    same rule as report_compliance) are removed; other colours and non-yellow
+    shading are left untouched. When only_text is supplied (for example
+    '示例班级'), only paragraphs/table cells containing that text are touched.
     """
     if not os.path.isfile(docx_path):
         raise FileNotFoundError(f"Document not found: {docx_path}")
@@ -362,44 +398,49 @@ def report_remove_highlight(
     with zipfile.ZipFile(src, "r") as zin:
         xml = zin.read("word/document.xml").decode("utf-8")
 
-        def strip_para(para_xml: str) -> tuple[str, int, int]:
-            hl_count = len(re.findall(r"<w:highlight\b[^>]*/>", para_xml))
-            shd_count = len(re.findall(r'<w:shd\b[^>]*w:fill="auto"[^>]*/>', para_xml))
-            new_xml = re.sub(r"<w:highlight\b[^>]*/>", "", para_xml)
-            new_xml = re.sub(r'<w:shd\b[^>]*w:fill="auto"[^>]*/>', "", new_xml)
-            return new_xml, hl_count, shd_count
+        def strip_chunk(chunk: str) -> str:
+            nonlocal removed_hl, removed_shd
+            new_chunk, h, s = _strip_yellow_tags(chunk)
+            removed_hl += h
+            removed_shd += s
+            return new_chunk
 
         if only_text:
-            def repl(match: re.Match) -> str:
-                nonlocal removed_hl, removed_shd
+            def repl_p(match: re.Match) -> str:
                 chunk = match.group(0)
                 text = "".join(re.findall(r"<w:t\b[^>]*>(.*?)</w:t>", chunk, flags=re.S))
-                if only_text in text:
-                    chunk, h, s = strip_para(chunk)
-                    removed_hl += h
-                    removed_shd += s
-                return chunk
-            new_doc_xml = re.sub(r"<w:p\b[^>]*>.*?</w:p>", repl, xml, flags=re.S)
+                return strip_chunk(chunk) if only_text in text else chunk
+
+            new_doc_xml = re.sub(r"<w:p\b[^>]*>.*?</w:p>", repl_p, xml, flags=re.S)
+
+            def repl_tc(match: re.Match) -> str:
+                chunk = match.group(0)
+                text = "".join(re.findall(r"<w:t\b[^>]*>(.*?)</w:t>", chunk, flags=re.S))
+                return strip_chunk(chunk) if only_text in text else chunk
+
+            new_doc_xml = re.sub(r"<w:tc\b[^>]*>.*?</w:tc>", repl_tc, new_doc_xml, flags=re.S)
         else:
-            removed_hl = len(re.findall(r"<w:highlight\b[^>]*/>", xml))
-            removed_shd = len(re.findall(r'<w:shd\b[^>]*w:fill="auto"[^>]*/>', xml))
-            new_doc_xml = re.sub(r"<w:highlight\b[^>]*/>", "", xml)
-            new_doc_xml = re.sub(r'<w:shd\b[^>]*w:fill="auto"[^>]*/>', "", new_doc_xml)
+            new_doc_xml, removed_hl, removed_shd = _strip_yellow_tags(xml)
 
         if removed_hl == 0 and removed_shd == 0:
-            return f"No highlight found for the requested target in: {src}"
+            return f"No yellow highlight or yellow shading found for the requested target in: {src}"
 
-        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
-            for item in zin.infolist():
-                data = zin.read(item.filename)
-                if item.filename == "word/document.xml":
-                    data = new_doc_xml.encode("utf-8")
-                zi = zipfile.ZipInfo(item.filename, date_time=item.date_time)
-                zi.compress_type = item.compress_type
-                zi.external_attr = item.external_attr
-                zi.internal_attr = item.internal_attr
-                zi.create_system = item.create_system
-                zout.writestr(zi, data)
+        try:
+            with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
+                for item in zin.infolist():
+                    data = zin.read(item.filename)
+                    if item.filename == "word/document.xml":
+                        data = new_doc_xml.encode("utf-8")
+                    zi = zipfile.ZipInfo(item.filename, date_time=item.date_time)
+                    zi.compress_type = item.compress_type
+                    zi.external_attr = item.external_attr
+                    zi.internal_attr = item.internal_attr
+                    zi.create_system = item.create_system
+                    zout.writestr(zi, data)
+        except Exception:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+            raise
 
     with zipfile.ZipFile(tmp, "r") as zcheck:
         bad = zcheck.testzip()
@@ -407,9 +448,9 @@ def report_remove_highlight(
             os.remove(tmp)
             raise RuntimeError(f"Zip integrity check failed at {bad}")
     os.replace(tmp, dst)
-    target = f"paragraphs containing '{only_text}'" if only_text else "whole document"
+    target = f"paragraphs/cells containing '{only_text}'" if only_text else "whole document body"
     return (
         f"Updated: {dst}\nTarget: {target}\n"
-        f"Removed highlight tags: {removed_hl}, auto shading tags: {removed_shd}\n"
-        "Remaining highlights were left unchanged."
+        f"Removed yellow highlight tags: {removed_hl}, yellow shading tags: {removed_shd}\n"
+        "Other highlights/shading and all text were left unchanged."
     )

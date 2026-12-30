@@ -281,17 +281,17 @@ def _validate(
     if len(tt) != len(rt):
         errors.append(f"table count mismatch: template {len(tt)} vs report {len(rt)}")
     else:
-        for ti, (a, b) in enumerate(zip(tt, rt)):
-            if _clean(a._tbl.tblPr) != _clean(b._tbl.tblPr):
+        for ti, (ta_tbl, tb_tbl) in enumerate(zip(tt, rt)):
+            if _clean(ta_tbl._tbl.tblPr) != _clean(tb_tbl._tbl.tblPr):
                 errors.append(f"T{ti}: table properties changed")
-            ga = a._tbl.find(qn("w:tblGrid"))
-            gb = b._tbl.find(qn("w:tblGrid"))
+            ga = ta_tbl._tbl.find(qn("w:tblGrid"))
+            gb = tb_tbl._tbl.find(qn("w:tblGrid"))
             if _clean(ga) != _clean(gb):
                 errors.append(f"T{ti}: table grid changed")
-            if len(a.rows) != len(b.rows):
+            if len(ta_tbl.rows) != len(tb_tbl.rows):
                 errors.append(f"T{ti}: row count mismatch")
                 continue
-            for ri, (ra, rb) in enumerate(zip(a.rows, b.rows)):
+            for ri, (ra, rb) in enumerate(zip(ta_tbl.rows, tb_tbl.rows)):
                 if _clean(ra._tr.trPr) != _clean(rb._tr.trPr):
                     errors.append(f"T{ti} R{ri}: row format changed")
                 if len(ra.cells) != len(rb.cells):

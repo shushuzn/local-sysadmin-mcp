@@ -6,7 +6,6 @@ and ANSYS APDL finite-element analysis.
 Transport: stdio (newline-delimited JSON-RPC handled by the SDK).
 """
 
-import asyncio
 import glob
 import os
 import re
@@ -40,7 +39,7 @@ server = MCPServer(
         "finite-element analyses, automate ANSYS Workbench 2021 R1 axial-tension "
         "experiments, build Word reports and package deliverables."
     ),
-    version="4.4.0",
+    version="4.4.1",
 )
 
 Scope = Annotated[

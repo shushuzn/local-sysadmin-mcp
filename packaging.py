@@ -335,7 +335,7 @@ def check_fea_submission(
         wdir = os.path.dirname(wbpjs[0])
         stem = os.path.splitext(wname)[0]
         if top_match:
-            base_ok = wname.startswith(top + "-") or wname.startswith(top)
+            base_ok = top is not None and (wname.startswith(top + "-") or wname.startswith(top))
             if not base_ok:
                 warnings.append(
                     f"project file name '{wname}' does not start with the submission prefix '{top}'"
@@ -373,7 +373,7 @@ def check_fea_submission(
 
     for d in docxs:
         bn = os.path.basename(d)
-        if top_match and not bn.startswith(top):
+        if top_match and top is not None and not bn.startswith(top):
             warnings.append(f"report file name '{bn}' does not start with the submission prefix '{top}'")
         lines.append(f"Report: {d} ({entry_sizes[d]} bytes)")
     if scdocs:

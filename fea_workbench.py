@@ -430,6 +430,10 @@ async def wb_run_axial_bar_experiment(
     probe_sx_mpa = probe_sx_pa / 1e6 if probe_sx_pa is not None else None
     stress_avg_mpa = stress_avg_pa / 1e6 if stress_avg_pa is not None else None
 
+    stress_range_txt = (
+        f"{stress_min_pa / 1e6:.4f} .. {stress_max_pa / 1e6:.4f} MPa"
+        if stress_min_pa is not None and stress_max_pa is not None else "n/a"
+    )
     lines = [
         f"Workbench project: {project_path}",
         f"Run time: {elapsed:.1f} s, batch return code: {proc.returncode}",
@@ -447,12 +451,13 @@ async def wb_run_axial_bar_experiment(
         f"  total deformation: max = {tot_max_m:.6e} m = {tot_max_mm:.7f} mm" if tot_max_m is not None else "  total deformation: n/a",
         (
             f"  normal stress X: probe mid-span = {probe_sx_mpa:.4f} MPa "
-            f"({probe_sx_pa:.1f} Pa, {int(probe_nodes or 0)} nodes); average = {stress_avg_mpa:.4f} MPa; "
-            f"range = {stress_min_pa / 1e6:.4f} .. {stress_max_pa / 1e6:.4f} MPa"
+            f"({(probe_sx_pa or 0.0):.1f} Pa, {int(probe_nodes or 0)} nodes); "
+            f"average = {f'{stress_avg_mpa:.4f} MPa' if stress_avg_mpa is not None else 'n/a'}; "
+            f"range = {stress_range_txt}"
         ) if probe_sx_mpa is not None else "  normal stress X: probe value unavailable",
         (
             f"  normal elastic strain X: probe mid-span = {probe_ex:.5e} ({int(probe_nodes or 0)} nodes); "
-            f"average = {strain_avg:.5e}"
+            f"average = {f'{strain_avg:.5e}' if strain_avg is not None else 'n/a'}"
         ) if probe_ex is not None else "  normal elastic strain X: probe value unavailable",
         "Theory:",
         f"  A = {area:g} mm^2, sigma = {sigma_th:.4f} MPa, epsilon = {eps_th:.5e}, dL = {dL_th:.7f} mm",
@@ -583,7 +588,8 @@ def wb_audit_solution(
         raise FileNotFoundError(f"ds.dat not found: {ds_path}")
 
     def _read_text(path: str) -> str:
-        raw = open(path, "rb").read()
+        with open(path, "rb") as fh:
+            raw = fh.read()
         for enc in ("utf-8", "gbk", "gb18030"):
             try:
                 return raw.decode(enc)
@@ -663,7 +669,8 @@ def wb_audit_solution(
         f"Mesh: nodes={node_count}, solid elements={solid_elem}, contact elements={contact_elem}",
         f"Geometry bbox: {bbox_txt}",
         f"Material: {mat_txt}",
-        f"Contacts ({len(contacts)}): " + ("; ".join(contacts) if contacts else "none"),
+        f"Contacts ({len(contacts)}): " + ("; ".join(contacts) if contacts else "none")
+        + (f" (frictionless={len(frictionless)}, frictional={len(frictional)})" if contacts else ""),
         f"Node sets: {', '.join(cmblocks) if cmblocks else 'none'}",
         f"Pressure load commands: {len(sfe_lines)}" + (f" (e.g. {sfe_lines[0][:80]})" if sfe_lines else ""),
         "Solver settings: " + ("; ".join(settings) if settings else "n/a"),

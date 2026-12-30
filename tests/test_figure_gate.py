@@ -1,6 +1,5 @@
 # -*- coding: utf-8 -*-
 import json
-import os
 from pathlib import Path
 
 import pytest
@@ -218,7 +217,7 @@ def test_submission_audit_fails_on_bad_manifest_and_stale_display(tmp_path):
     # export-labeled manifest in folder root
     raw = tmp_path / "raw"
     _raw(raw, "raw_geom.png")
-    mp = Path(finalize_figures(str(raw), str(folder), [{"key": "geom", "raw": "raw_geom.png", "method": "ExtAPI.Graphics.ExportImage"}]))
+    Path(finalize_figures(str(raw), str(folder), [{"key": "geom", "raw": "raw_geom.png", "method": "ExtAPI.Graphics.ExportImage"}]))
     res = check_fea_submission(str(folder), experiment_no=2)
     assert "ISSUES FOUND" in res
     assert "stale internal project name" in res

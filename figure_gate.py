@@ -107,7 +107,7 @@ def audit_figure_manifest(
     Returns (ok, errors, stats). Read-only: never modifies images or manifest.
     """
     errors: list[str] = []
-    stats: dict[str, object] = {"figures": 0, "screen_captures": 0, "plots": 0}
+    stats: dict[str, Any] = {"figures": 0, "screen_captures": 0, "plots": 0}
     mp = os.path.abspath(manifest_path)
     try:
         data = _load_manifest(mp)
@@ -208,7 +208,7 @@ def audit_figure_manifest(
             rec = raw.get(dim_name)
             if rec is None:
                 errors.append(f"key '{key}': manifest is missing {dim_name}")
-            elif int(rec) != actual:
+            elif int(str(rec)) != actual:
                 errors.append(f"key '{key}': manifest {dim_name}={rec} != actual {actual} (stale manifest)")
         present_keys.add(key)
 
@@ -590,7 +590,7 @@ def fea_finalize_figures(
     """
     mp = finalize_figures(
         raw_dir, out_dir, specs, crop_height=crop_height,
-        crop_box=tuple(crop_box) if crop_box is not None else None,
+        crop_box=list(crop_box) if crop_box is not None else None,
     )
     ok, errors, stats = audit_figure_manifest(mp)
     return format_audit(ok, errors, stats, mp) + f"\nManifest written: {mp}\nFigures written to: {os.path.abspath(out_dir)}"
