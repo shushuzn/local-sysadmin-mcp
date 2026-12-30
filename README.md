@@ -161,14 +161,6 @@ uv pip install --python "C:\Python313\python.exe" `
 5. **报告构建强制校验**：`report_build_exp1` / `report_build_exp2` 在嵌入图片前调用 `figure_gate.require_valid_figures`，默认在 `images["geom"]` 同目录查找 `figures_manifest.json`；无清单、导出图、缺键、路径与清单不一致、重复截图、尺寸不足、哈希过期都会抛 `FigureGateError`，报告不会生成。
 6. **交付审计**：`check_fea_submission` 在文件夹顶层发现 `figures_manifest.json` 时自动审计，不合格项计为 Critical，结论为 `ISSUES FOUND`。
 
-## 脚本规范（强制）
-
-**禁止写入非通用脚本**：不得新增硬编码姓名、学号、班级、本机用户目录或单次实验参数的一次性脚本（报告生成、截图、后处理、校验、临时批处理、调试脚本等），无论放在仓库还是工作区：
-
-1. 只允许写入通用、可复用、参数化的工具脚本（`server.py` 暴露的工具模块与 `tests/` 测试）；一次性逻辑必须参数化并入通用工具并配测试，不得以独立脚本形式散落在工作区。
-2. 脚本、测试与夹具中不得出现真实姓名、学号、班级等个人信息，也不得出现个人目录路径（如 `C:\Users\<用户名>`）。
-3. 实验工程、结果与报告留在交付目录，不得为单次实验生成脚本并留存。
-
 ## 与“实验 1 全部要求”的对应
 
 | 实验要求 | 对应工具 / 实现 |
