@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "local-sysadmin-mcp"
+version = "4.4.0"
+description = "Local Windows sysadmin + ANSYS FEA automation MCP server with report generation and deliverable packaging"
+requires-python = ">=3.10"
+dependencies = [
+    "mcp>=2.3.0",
+    "python-docx>=1.2.0",
+    "lxml>=6.0.0",
+    "pillow>=11.0.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[tool.setuptools]
+py-modules = [
+    "ansys_common",
+    "fea_axial",
+    "fea_exp2_report",
+    "fea_workbench",
+    "figure_gate",
+    "office_report",
+    "packaging",
+    "report_compliance",
+    "rst_reader",
+    "server",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra"
