@@ -340,6 +340,60 @@ def parse_ds_dat(ds_text: str) -> dict[str, Any]:
     return info
 
 
+def parse_solve_health(mech_dir: str) -> dict[str, Any]:
+    """Read generic solver/post-solve status from MECH logs (read-only).
+
+    Recognizes standard ANSYS solver completion lines and error counters in
+    ``solve.out`` plus ``*** ERROR ***`` / ``*** WARNING ***`` blocks in
+    ``file0.err``. It also compares ``file.rst`` and ``ds.dat`` timestamps so a
+    stale result file is not mistaken for the current solve.
+    """
+    health: dict[str, Any] = {
+        "solve_out_present": False,
+        "completed": False,
+        "error_count": None,
+        "warning_count": None,
+        "file0_errors": 0,
+        "file0_warnings": 0,
+        "rst_present": False,
+        "rst_size": 0,
+        "stale_rst": False,
+    }
+    solve_out = os.path.join(mech_dir, "solve.out")
+    if os.path.isfile(solve_out):
+        health["solve_out_present"] = True
+        text = _read_text(solve_out)
+        health["completed"] = bool(
+            re.search(r"\bANSYS RUN COMPLETED\b|\bSOLUTION IS DONE\b", text)
+        )
+        m = re.search(r"NUMBER OF ERROR MESSAGES ENCOUNTERED\s*=\s*([0-9]+)", text)
+        if m:
+            health["error_count"] = int(m.group(1))
+        m = re.search(r"NUMBER OF WARNING MESSAGES ENCOUNTERED\s*=\s*([0-9]+)", text)
+        if m:
+            health["warning_count"] = int(m.group(1))
+
+    err_path = os.path.join(mech_dir, "file0.err")
+    if os.path.isfile(err_path):
+        err_text = _read_text(err_path)
+        health["file0_errors"] = len(re.findall(r"\*\*\*\s*ERROR\s*\*\*\*", err_text))
+        health["file0_warnings"] = len(re.findall(r"\*\*\*\s*WARNING\s*\*\*\*", err_text))
+
+    rst_path = os.path.join(mech_dir, "file.rst")
+    if os.path.isfile(rst_path):
+        health["rst_present"] = True
+        health["rst_size"] = os.path.getsize(rst_path)
+        ds_path = os.path.join(mech_dir, "ds.dat")
+        if os.path.isfile(ds_path):
+            try:
+                health["stale_rst"] = (
+                    os.path.getmtime(rst_path) + 2.0 < os.path.getmtime(ds_path)
+                )
+            except OSError:
+                pass
+    return health
+
+
 def _apply_spec(
     spec: dict[str, Any],
     info: dict[str, Any],
@@ -477,7 +531,9 @@ def wb_audit_fea_project(
 
     Always checks: external material/file references (`ANSYS%:%:Disk%:%:` / non-empty
     `SourceFileReference`), stale `.files.backup` / `_ProjectScratch` / `.lock` /
-    crash journal, EngineeringData/MatML presence, geometry .scdoc & file.rst presence.
+    crash journal, EngineeringData/MatML presence, geometry .scdoc & file.rst presence,
+    solver completion/error counters in `solve.out` and `file0.err`, and whether
+    `file.rst` is stale relative to `ds.dat`.
     Spec-driven checks: material definition, ds.dat geometry extents, displacement BC,
     fixed support, solver switches/substeps, result object names in project database,
     and required filename globs. No assignment-specific values are embedded.
@@ -603,6 +659,38 @@ def wb_audit_fea_project(
         )
     else:
         warnings.append("result file file.rst not present yet")
+
+    # ---- solver / post-solve log health ----
+    health = parse_solve_health(mech_dir)
+    if health["solve_out_present"]:
+        lines.append(
+            "Solve log: completed={completed}, errors={errors}, warnings={warnings}; "
+            "file0.err errors={fe}, warnings={fw}".format(
+                completed="yes" if health["completed"] else "no",
+                errors=health["error_count"] if health["error_count"] is not None else "n/a",
+                warnings=health["warning_count"] if health["warning_count"] is not None else "n/a",
+                fe=health["file0_errors"], fw=health["file0_warnings"],
+            )
+        )
+        if health["error_count"] and health["error_count"] > 0:
+            errors.append(
+                f"solve.out reports {health['error_count']} solver error(s); solve did not complete cleanly"
+            )
+        if not health["completed"]:
+            errors.append(
+                "solve.out has no solver-completion marker; the solve was interrupted or failed before finishing"
+            )
+    else:
+        warnings.append("solve.out not found: cannot verify solver completion from logs")
+    if health["file0_errors"]:
+        errors.append(f"file0.err contains {health['file0_errors']} solver ERROR block(s)")
+    if health["rst_present"] and health["stale_rst"]:
+        errors.append(
+            "result file file.rst is older than ds.dat (stale result, not from the current model); "
+            "re-solve in Workbench instead of filesystem replacement"
+        )
+    if require_rst and health["rst_present"] and health["solve_out_present"] and not health["completed"]:
+        errors.append("file.rst exists but logs do not show a completed solve")
 
     # ---- ds.dat ----
     ds_path = os.path.join(mech_dir, "ds.dat")

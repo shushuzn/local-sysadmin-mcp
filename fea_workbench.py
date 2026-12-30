@@ -281,6 +281,25 @@ def wb_check_environment() -> str:
     return "\n".join(lines)
 
 
+def _project_lock_paths(project_path: str) -> list[str]:
+    proj = os.path.abspath(project_path)
+    stem = os.path.splitext(proj)[0]
+    return [
+        os.path.join(stem + "_files", ".lock"),
+        proj + ".lock",
+    ]
+
+
+def _ensure_project_closed(project_path: str) -> None:
+    for path in _project_lock_paths(project_path):
+        if os.path.isfile(path):
+            raise RuntimeError(
+                f"Project appears to be open in Workbench (lock file present: {path}). "
+                "Close the project window yourself first; this tool does not delete .lock, "
+                "restart Workbench, or touch the interactive GUI."
+            )
+
+
 async def wb_run_axial_bar_experiment(
     workdir: Annotated[str, Field(description="Absolute base directory for the Workbench project and outputs.")] = FEA_WORKDIR + r"\workbench",
     project_name: Annotated[str, Field(description="Project / job name (letters, digits, underscores).")] = "exp1_axial_bar",
@@ -295,6 +314,7 @@ async def wb_run_axial_bar_experiment(
     youngs_modulus: Annotated[float, Field(description="Young's modulus in MPa (Structural Steel default 200000).")] = 200000.0,
     poisson: Annotated[float, Field(description="Poisson's ratio (Structural Steel default 0.30).")] = 0.3,
     timeout: Annotated[float, Field(description="Workbench batch timeout in seconds.")] = 900.0,
+    overwrite: Annotated[bool, Field(description="Overwrite an existing project directory with the same name. Default False refuses to touch an existing project; never overwrites a project open in Workbench.")] = False,
 ) -> str:
     """Run the ANSYS Workbench 2021 R1 axial-tension production workflow (no screenshots).
 
@@ -322,9 +342,15 @@ async def wb_run_axial_bar_experiment(
         )
 
     jobdir = os.path.join(workdir, project_name)
+    project_path = os.path.join(jobdir, project_name + ".wbpj")
+    files_dir = os.path.join(jobdir, project_name + "_files")
+    _ensure_project_closed(project_path)
+    if not overwrite and (os.path.exists(project_path) or os.path.isdir(files_dir)):
+        raise RuntimeError(
+            f"Project already exists at {jobdir}; pass overwrite=True only when you intend to replace it."
+        )
     outdir = os.path.join(jobdir, "out")
     os.makedirs(outdir, exist_ok=True)
-    project_path = os.path.join(jobdir, project_name + ".wbpj")
     geom_py = os.path.join(jobdir, "geometry.py")
     mech_py = os.path.join(jobdir, "mechanical.py")
     journal = os.path.join(jobdir, project_name + ".wbjn")
@@ -500,16 +526,7 @@ async def wb_run_journal(
     if project_path:
         proj = os.path.abspath(project_path)
         stem = os.path.splitext(proj)[0]
-        lock_candidates = [
-            os.path.join(stem + "_files", ".lock"),
-            proj + ".lock",
-        ]
-        for path in lock_candidates:
-            if os.path.isfile(path):
-                raise RuntimeError(
-                    f"Project appears to be open in Workbench (lock file present: {path}). "
-                    "Close the project window yourself first; this tool does not delete .lock or restart Workbench."
-                )
+        _ensure_project_closed(proj)
         if clean_stale:
             candidates = [os.path.join(stem + "_files", "session_files", "journal2.wbjn")]
             for path in candidates:

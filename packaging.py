@@ -362,7 +362,8 @@ def check_fea_submission(
         if lock_like:
             critical.append(
                 "stale Workbench lock file(s) present: " + ", ".join(lock_like[:3])
-                + " (opening the project may fail; delete them and repackage)"
+                + " (close Workbench first, then remove the leftover lock and repackage; "
+                  "never delete .lock while the project is open)"
             )
         if journal_like:
             critical.append(

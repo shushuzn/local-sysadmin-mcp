@@ -1,7 +1,7 @@
-# local-sysadmin MCP server (v4.6.0)
+# local-sysadmin MCP server (v4.7.0)
 
 本地 Windows 系统管理 + ANSYS 有限元自动化 MCP 服务（Python、stdio JSON-RPC 2.0）。
-v4.0.0 在原有环境变量 / 许可证诊断 / APDL 批处理基础上，补齐了 **Workbench 2021 R1 界面流程的全套无头自动化**、**矩形杆轴向拉伸参数化算例**、**实验报告自动生成** 与 **源文件打包**；v4.1.0 将 `wb_run_axial_bar_experiment` 调整为与手工 GUI 同构的建模方式（实体位于草图原点、不建命名选择、六面 Sizing 网格控制、按几何面拾取约束与载荷），并不再导出云图截图。v4.2.0 针对实验 2 暴露的问题加固：报告模板严格合规校验、实验 2 三点弯报告生成、无摩擦模型总变形/定向变形防呆、`.rst` 结果摘要、提交包与文件夹审计、Workbench 打开前自动清理残留 `.lock` / `journal2.wbjn`。v4.3.0 是一次质量加固：路径配置环境变量化、超时终止进程树、报告合规新增 run 级格式/黄色底纹/修订检查、`report_build_exp2` 无条件校验挠度与跨中 Y 位移一致并参数化模板与辊径、`fea_rst_summary` 改为跨中带挠度并泛化应力分量/载荷步/全轴刚移统计、打包校验成员集合一致、`check_fea_submission` 实验号可配置，并补齐 pytest 测试套件与 CI。v4.4.0 针对“报告插图必须为真实屏幕截图、禁止软件导出图”的硬性要求全面加固：新增 `figure_gate` 模块与 3 个工具（截图脚本生成、截图裁剪与清单、截图溯源审计）；`report_build_exp1` / `report_build_exp2` 嵌入图片前强制校验 `figures_manifest.json`，导出图、缺几何图、时间未刷新导致的重复截图、尺寸不足、哈希过期一律拒绝；`check_fea_submission` 将 wbpj 内部项目名与文件名不一致升级为严重问题、新增超大/缺失 `.rst` 提示，并在提供清单时执行截图溯源审计；新增 17 项测试，共 59 项。v4.6.0 增加通用只读工程审计 `wb_audit_fea_project`（`fea_audit.py`）：固定检查工程外部材料/文件引用、`.files.backup`/`_ProjectScratch`/`.lock`/崩溃日志残留、EngineeringData/MatML 材料、几何 `.scdoc` 与 `file.rst`，再由调用方传入 JSON 规格比对材料属性/塑性表、几何包围盒、位移边界、固定支撑、求解开关/子步、结果对象名与必需文件名通配符，不硬编码任何具体实验题号或数值。
+v4.0.0 在原有环境变量 / 许可证诊断 / APDL 批处理基础上，补齐了 **Workbench 2021 R1 界面流程的全套无头自动化**、**矩形杆轴向拉伸参数化算例**、**实验报告自动生成** 与 **源文件打包**；v4.1.0 将 `wb_run_axial_bar_experiment` 调整为与手工 GUI 同构的建模方式（实体位于草图原点、不建命名选择、六面 Sizing 网格控制、按几何面拾取约束与载荷），并不再导出云图截图。v4.2.0 针对实验 2 暴露的问题加固：报告模板严格合规校验、实验 2 三点弯报告生成、无摩擦模型总变形/定向变形防呆、`.rst` 结果摘要、提交包与文件夹审计、Workbench 打开前自动清理残留 `.lock` / `journal2.wbjn`。v4.3.0 是一次质量加固：路径配置环境变量化、超时终止进程树、报告合规新增 run 级格式/黄色底纹/修订检查、`report_build_exp2` 无条件校验挠度与跨中 Y 位移一致并参数化模板与辊径、`fea_rst_summary` 改为跨中带挠度并泛化应力分量/载荷步/全轴刚移统计、打包校验成员集合一致、`check_fea_submission` 实验号可配置，并补齐 pytest 测试套件与 CI。v4.4.0 针对“报告插图必须为真实屏幕截图、禁止软件导出图”的硬性要求全面加固：新增 `figure_gate` 模块与 3 个工具（截图脚本生成、截图裁剪与清单、截图溯源审计）；`report_build_exp1` / `report_build_exp2` 嵌入图片前强制校验 `figures_manifest.json`，导出图、缺几何图、时间未刷新导致的重复截图、尺寸不足、哈希过期一律拒绝；`check_fea_submission` 将 wbpj 内部项目名与文件名不一致升级为严重问题、新增超大/缺失 `.rst` 提示，并在提供清单时执行截图溯源审计；新增 17 项测试，共 59 项。v4.6.0 增加通用只读工程审计 `wb_audit_fea_project`（`fea_audit.py`）：固定检查工程外部材料/文件引用、`.files.backup`/`_ProjectScratch`/`.lock`/崩溃日志残留、EngineeringData/MatML 材料、几何 `.scdoc` 与 `file.rst`，再由调用方传入 JSON 规格比对材料属性/塑性表、几何包围盒、位移边界、固定支撑、求解开关/子步、结果对象名与必需文件名通配符，不硬编码任何具体实验题号或数值。v4.7.0 加固求解后与交互安全：审计解析 `solve.out` 完成标记/ERROR 计数与 `file0.err` 的 ERROR 块，检测 `file.rst` 早于 `ds.dat` 的陈旧结果并在日志缺完成标记时报错；`wb_run_axial_bar_experiment` 默认拒绝覆盖已有工程，遇到 `.lock` 直接拒绝操作；打包提示明确禁止在 Workbench 打开时删除 `.lock`。
 
 ## 目录
 
@@ -20,7 +20,7 @@ v4.0.0 在原有环境变量 / 许可证诊断 / APDL 批处理基础上，补�
 | `packaging.py` | `.wbpj` + `_files` 等源文件压缩、成员集合与字节校验、提交物审计 |
 | `requirements.txt` | Python 依赖 |
 | `pyproject.toml` | 项目元数据、pytest 配置、`dev` 可选依赖 |
-| `tests/` | pytest 单元测试（70 项，不依赖 ANSYS，可在 CI 运行） |
+| `tests/` | pytest 单元测试（74 项，不依赖 ANSYS，可在 CI 运行） |
 | `.github/workflows/ci.yml` | GitHub Actions：Python 3.11 / 3.13 下安装、pytest、compileall |
 
 ## 安装（默认清华源）
@@ -152,7 +152,7 @@ uv pip install --python "C:\Python313\python.exe" `
 | `wb_audit_solution` | 无摩擦接触导致 Z 向零刚度、总变形被刚体平移放大；求解日志 6 条 ERROR 是否为故障 |
 | `fea_rst_summary` | 从 `.rst` 直接区分定向变形与总变形并给出报告应填的挠度 |
 
-## 通用工程审计与自洽性（v4.6.0）
+## 通用工程审计与自洽性（v4.7.0）
 
 `wb_audit_fea_project` 不绑定任何具体实验，固定检查 + 可选 JSON 规格检查：
 
@@ -173,7 +173,8 @@ uv pip install --python "C:\Python313\python.exe" `
 }
 ```
 3. **失效目录与 `file.rst`**：工程目录若出现 `.xxxx_files.backup` 或 `_ProjectScratch`，审计会报错并提示先关闭 Workbench、把备份/临时目录移出工程目录；**不要选择文件系统替换/删除 `file.rst`**，应重新打开求解生成新结果。打包会自动跳过这些目录。
-4. **不干扰用户窗口**：`wb_run_journal` 检测到 `.lock` 即报错提示先手工关闭工程，不自动删 `.lock`、不关闭/重启 Workbench。
+4. **不干扰用户窗口**：`wb_run_journal` 与 `wb_run_axial_bar_experiment` 检测到 `.lock` 即报错提示先手工关闭工程，不自动删 `.lock`、不关闭/重启 Workbench；后者默认拒绝覆盖同名已有工程。
+5. **求解后健康检查**：解析 `solve.out` 的 `ANSYS RUN COMPLETED` 与 `NUMBER OF ERROR MESSAGES ENCOUNTERED`、`file0.err` 的 `*** ERROR ***` 块，并比较 `file.rst` 与 `ds.dat` 修改时间；求解报错、未完成或结果文件陈旧均判为严重问题。
 
 ## 截图规范（v4.4.0，强制）
 
@@ -223,6 +224,7 @@ python -m pytest -q          # 62 passed
 
 ## 版本记录
 
+- **v4.7.0**（2026-12-31）：加固求解后审计与交互安全：`wb_audit_fea_project` 解析 `solve.out` 的完成标记/ERROR 计数、检查 `file0.err` ERROR 块和 `file.rst` 相对 `ds.dat` 的陈旧结果；`wb_run_axial_bar_experiment` 增加 `.lock` 拒绝与默认不覆盖已有工程（`overwrite`）；打包锁文件提示改为关闭 Workbench 后再清理；测试 70 → 74 项。
 - **v4.6.0**（2026-12-31）：把审计改为通用实现（`fea_audit.wb_audit_fea_project`，替代上一版绑定具体题号/材料数值的 `fea_exp3.py`）：固定检查工程外部引用与残留目录，材料/几何/位移/固定支撑/求解设置/结果对象/必需文件全部通过 `spec` JSON 参数传入；`check_fea_submission` 去掉题号特判，几何命名要求改由通用 `required_geometry_pattern` 指定；`wb_run_journal` 遇 `.lock` 拒绝运行且默认不清理；新增通用测试 70 项。
 
 

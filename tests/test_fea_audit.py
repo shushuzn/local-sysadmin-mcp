@@ -252,3 +252,72 @@ def test_journal_refuses_open_project(tmp_path):
     lock.write_text("x", encoding="utf-8")
     with pytest.raises(RuntimeError, match="open in Workbench"):
         asyncio.run(fw.wb_run_journal("print('x')", project_path=str(wbpj)))
+
+
+def _write_solve_out(mech, errors=0, completed=True):
+    body = (
+        " *** ANSYS SOLVER OUTPUT ***\n"
+        f" NUMBER OF ERROR MESSAGES ENCOUNTERED={errors}\n"
+        " NUMBER OF WARNING MESSAGES ENCOUNTERED=1\n"
+    )
+    if completed:
+        body += " DISTRIBUTED ANSYS RUN COMPLETED\n"
+    (mech / "solve.out").write_text(body, encoding="utf-8")
+
+
+def test_clean_solve_log_reports_health(tmp_path):
+    folder, wbpj = _make_project(tmp_path)
+    mech = folder / f"{STEM}_files" / "dp0" / "SYS" / "MECH"
+    _write_solve_out(mech)
+    (mech / "file0.err").write_text("*** WARNING ***\nshape checking inactive\n", encoding="utf-8")
+    rep = wb_audit_fea_project(str(wbpj), spec=SPEC)
+    assert "Conclusion: PASS" in rep
+    assert "Solve log: completed=yes, errors=0, warnings=1" in rep
+    assert "file0.err errors=0, warnings=1" in rep
+
+
+def test_solver_errors_and_incomplete_run_fail_audit(tmp_path):
+    folder, wbpj = _make_project(tmp_path / "a")
+    mech = folder / f"{STEM}_files" / "dp0" / "SYS" / "MECH"
+    _write_solve_out(mech, errors=3, completed=False)
+    (mech / "file0.err").write_text("*** ERROR ***\n*** ERROR ***\n", encoding="utf-8")
+    rep = wb_audit_fea_project(str(wbpj), spec=SPEC)
+    assert "ISSUES FOUND" in rep
+    assert "solve.out reports 3 solver error(s)" in rep
+    assert "no solver-completion marker" in rep
+    assert "file0.err contains 2 solver ERROR block(s)" in rep
+
+
+def test_stale_result_file_fails_audit(tmp_path):
+    import os
+
+    folder, wbpj = _make_project(tmp_path)
+    mech = folder / f"{STEM}_files" / "dp0" / "SYS" / "MECH"
+    _write_solve_out(mech)
+    ds = mech / "ds.dat"
+    rst = mech / "file.rst"
+    old = ds.stat().st_mtime - 50
+    os.utime(rst, (old, old))
+    rep = wb_audit_fea_project(str(wbpj), spec=SPEC)
+    assert "older than ds.dat" in rep
+    assert "ISSUES FOUND" in rep
+
+
+def test_axial_tool_refuses_open_or_existing_project(tmp_path):
+    import asyncio
+    import pytest
+    import fea_workbench as fw
+
+    proj_dir = tmp_path / "existing_case"
+    files = proj_dir / "existing_case_files"
+    files.mkdir(parents=True)
+    (proj_dir / "existing_case.wbpj").write_text("{}", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="already exists"):
+        asyncio.run(fw.wb_run_axial_bar_experiment(
+            workdir=str(tmp_path), project_name="existing_case"
+        ))
+    (files / ".lock").write_text("x", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="open in Workbench"):
+        asyncio.run(fw.wb_run_axial_bar_experiment(
+            workdir=str(tmp_path), project_name="existing_case", overwrite=True
+        ))

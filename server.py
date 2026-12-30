@@ -39,7 +39,7 @@ server = MCPServer(
         "finite-element analyses, automate ANSYS Workbench 2021 R1 axial-tension "
         "experiments, build Word reports and package deliverables."
     ),
-    version="4.6.0",
+    version="4.7.0",
 )
 
 Scope = Annotated[
